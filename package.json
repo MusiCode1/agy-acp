@@ -1,0 +1,42 @@
+{
+  "name": "agy-acp",
+  "version": "0.1.0",
+  "description": "First-party adapter for the Antigravity (agy) CLI — a ProviderSession that bridges agy's Connect-RPC/HTTPS protocol to a canonical, provider-agnostic event contract.",
+  "type": "module",
+  "license": "MIT",
+  "engines": {
+    "node": ">=20"
+  },
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist",
+    "src",
+    "README.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "clean": "rm -rf dist"
+  },
+  "keywords": [
+    "antigravity",
+    "agy",
+    "acp",
+    "agent",
+    "provider",
+    "cli",
+    "connect-rpc"
+  ],
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "typescript": "^5.6.0"
+  }
+}
