@@ -499,11 +499,12 @@ export class LiveMcpHttpBroker {
             });
 
       const headers: Record<string, string> = {
-        ...state.route.binding.upstreamHeaders,
+        ...Object.fromEntries(new Headers(state.route.binding.upstreamHeaders)),
         "content-type": "application/json",
         accept: "application/json, text/event-stream",
       };
-      if (state.upstreamMcpSessionId) {
+      delete headers["mcp-session-id"];
+      if (request.method !== "initialize" && state.upstreamMcpSessionId) {
         headers["mcp-session-id"] = state.upstreamMcpSessionId;
       }
       for (const name of FORWARDABLE_CLIENT_HEADERS) {
@@ -525,11 +526,8 @@ export class LiveMcpHttpBroker {
         throw new LiveMcpBrokerError("upstream_redirect", "upstream redirect blocked", 502);
       }
 
-      if (request.method === "initialize") {
-        const upstreamSession = upstream.headers.get("mcp-session-id")?.trim();
-        if (upstreamSession) {
-          state.upstreamMcpSessionId = upstreamSession;
-        }
+      if (request.method === "initialize" && upstream.ok) {
+        state.upstreamMcpSessionId = upstream.headers.get("mcp-session-id")?.trim() || undefined;
       }
 
       const hubSessionHeader = { "mcp-session-id": state.localMcpSessionId };

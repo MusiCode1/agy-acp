@@ -581,7 +581,7 @@ describe("LiveMcpHttpBroker", () => {
     try {
       const routeA = broker.registerTurnRoute({
         upstreamUrl: upA.url,
-        upstreamHeaders: {},
+        upstreamHeaders: { "Mcp-Session-Id": "configured-but-not-issued" },
         sessionId: "session-a",
         serverName: "synthetic_a",
         turnId: "turn-1",
@@ -596,6 +596,11 @@ describe("LiveMcpHttpBroker", () => {
       assert.notEqual(routeA.mcpSessionId, routeB.mcpSessionId);
       const hubA = await openHubRoute(routeA.localUrl, routeA);
       const hubB = await openHubRoute(routeB.localUrl, routeB);
+      const reinitialized = await postMcp(routeA.localUrl, "initialize", {}, 8, hubSessionHeaders(hubA));
+      assert.equal(reinitialized.status, 200);
+      const initializations = upA.calls.filter((call) => JSON.parse(call.body).method === "initialize");
+      assert.equal(initializations.length, 2);
+      assert.ok(initializations.every((call) => call.headers["mcp-session-id"] === undefined));
       const forged = await postMcp(routeA.localUrl, "tools/list", {}, 2, {
         "mcp-session-id": "forged-shared",
       });
@@ -611,8 +616,8 @@ describe("LiveMcpHttpBroker", () => {
       assert.equal(listA[0]!.headers["mcp-session-id"], "upstream-state-a");
       assert.equal(listB[0]!.headers["mcp-session-id"], "upstream-state-b");
       assert.notEqual(listA[0]!.headers["mcp-session-id"], routeA.mcpSessionId);
-    assert.equal(broker.hasTool(routeA.localPath, "probe_read"), true);
-    assert.equal(broker.hasTool(routeB.localPath, "unlisted_tool"), false);
+      assert.equal(broker.hasTool(routeA.localPath, "probe_read"), true);
+      assert.equal(broker.hasTool(routeB.localPath, "unlisted_tool"), false);
     } finally {
       await upA.close();
       await upB.close();
@@ -769,6 +774,38 @@ describe("LiveMcpHttpBroker", () => {
     assert.equal(broker.hasTool(route.localPath, "sse_tool"), true);
     broker.deactivateRoute(route.localPath);
     assert.equal(broker.hasTool(route.localPath, "sse_tool"), false);
+  });
+
+  it("delivers SSE before EOF and closes the response when upstream fails", { timeout: 4000 }, async () => {
+    const route = broker.registerTurnRoute({
+      upstreamUrl: upstream.url,
+      upstreamHeaders: {},
+      sessionId: "session-a",
+      serverName: "synthetic_a",
+      turnId: "turn-1",
+    });
+    const hub = await openHubRoute(route.localUrl, route);
+    let stream!: ReadableStreamDefaultController<Uint8Array>;
+    broker.setUpstreamFetch(async () => new Response(new ReadableStream<Uint8Array>({
+      start(controller) {
+        stream = controller;
+        controller.enqueue(new TextEncoder().encode('data: {"jsonrpc":"2.0","method":"notifications/progress"}\n\n'));
+      },
+    }), { headers: { "content-type": "text/event-stream" } }));
+
+    const response = await fetch(route.localUrl, {
+      method: "POST",
+      headers: { "content-type": "application/json", ...hubSessionHeaders(hub) },
+      body: JSON.stringify({ jsonrpc: "2.0", method: "tools/list", id: 2, params: {} }),
+      signal: AbortSignal.timeout(3000),
+    });
+    assert.equal(response.status, 200);
+    const reader = response.body!.getReader();
+    const chunk = await reader.read();
+    assert.equal(chunk.done, false);
+    assert.match(new TextDecoder().decode(chunk.value), /notifications\/progress/);
+    stream.error(new Error("synthetic upstream stream failure"));
+    assert.equal((await reader.read()).done, true);
   });
 
   it("throws typed broker error on bad approval binding", () => {
