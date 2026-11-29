@@ -5,6 +5,58 @@ import type { CascadeStateUpdate } from "../protocol/messages.js";
 
 const jsonObject = z.record(z.string(), z.json());
 type JsonObject = z.infer<typeof jsonObject>;
+const argumentsEnvelope = z.strictObject({
+  ServerName: z.string(),
+  ToolName: z.string(),
+  Arguments: jsonObject,
+});
+const genericEnvelope = argumentsEnvelope.extend({ Arguments: z.string() });
+
+function parseUniqueJsonObject(text: string): JsonObject | undefined {
+  try {
+    const raw: unknown = JSON.parse(text);
+    const parsed = jsonObject.safeParse(raw);
+    if (!parsed.success || !isDeepStrictEqual(raw, parsed.data)) return undefined;
+
+    // Parsing first guarantees that a string followed by a colon is an object key.
+    // Track keys at each object level, including objects inside arrays.
+    const objects: Set<string>[] = [];
+    for (const token of text.matchAll(/"(?:[^"\\]|\\.)*"\s*:?|[{}]/gs)) {
+      const value = token[0];
+      if (value === "{") objects.push(new Set());
+      else if (value === "}") objects.pop();
+      else if (value.endsWith(":")) {
+        const key: string = JSON.parse(value.slice(0, -1));
+        const keys = objects.at(-1)!;
+        if (keys.has(key)) return undefined;
+        keys.add(key);
+      }
+    }
+    return parsed.data;
+  } catch {
+    return undefined;
+  }
+}
+
+function approvedArguments(
+  text: string,
+  generic: JsonObject | undefined,
+  server: string,
+  tool: string,
+): JsonObject | undefined {
+  const raw = parseUniqueJsonObject(text);
+  if (!raw) return undefined;
+  const isEnvelope = ["ServerName", "ToolName", "Arguments"].every((key) => Object.hasOwn(raw, key));
+  if (!isEnvelope) return !generic || isDeepStrictEqual(raw, generic) ? raw : undefined;
+
+  const envelope = argumentsEnvelope.safeParse(raw);
+  if (!envelope.success || envelope.data.ServerName !== server || envelope.data.ToolName !== tool) return undefined;
+  if (!generic) return envelope.data.Arguments;
+  const echoed = genericEnvelope.safeParse(generic);
+  if (!echoed.success || echoed.data.ServerName !== server || echoed.data.ToolName !== tool) return undefined;
+  const args = parseUniqueJsonObject(echoed.data.Arguments);
+  return isDeepStrictEqual(args, envelope.data.Arguments) ? args : undefined;
+}
 
 const permissionStep = z.object({
   requestedInteraction: z.object({
@@ -75,18 +127,8 @@ export function readLiveMcpApprovals(
     const clientServerName = context.servers.get(providerServerName);
     if (clientServerName === undefined) continue;
 
-    let rawArgs: unknown;
-    try {
-      rawArgs = JSON.parse(step.metadata.toolCall.argumentsJson);
-    } catch {
-      continue;
-    }
-    const args = jsonObject.safeParse(rawArgs);
-    if (
-      !args.success ||
-      !isDeepStrictEqual(rawArgs, args.data) ||
-      (step.generic && !isDeepStrictEqual(args.data, step.generic.args))
-    ) continue;
+    const args = approvedArguments(step.metadata.toolCall.argumentsJson, step.generic?.args, providerServerName, toolName);
+    if (!args) continue;
     approvals.push({
       conversationId: context.conversationId,
       trajectoryId: context.trajectoryId,
@@ -94,7 +136,7 @@ export function readLiveMcpApprovals(
       providerServerName,
       clientServerName,
       toolName,
-      args: args.data,
+      args,
     });
   }
   return approvals;

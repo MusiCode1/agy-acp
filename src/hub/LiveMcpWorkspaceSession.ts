@@ -120,7 +120,9 @@ export class LiveMcpWorkspaceSession {
   grant(turnId: string, approval: LiveMcpApproval): () => void {
     const turn = this.#activeTurn;
     const path = turn?.id === turnId ? turn.paths.get(approval.providerServerName) : undefined;
-    if (!path) throw new Error("MCP permission no longer belongs to the active turn");
+    if (!path || !this.broker.hasTool(path, approval.toolName)) {
+      throw new Error("MCP tool is not available on the active turn");
+    }
     const id = this.broker.issueApproval(path, {
       sessionId: this.sessionId,
       turnId,
@@ -130,6 +132,12 @@ export class LiveMcpWorkspaceSession {
       arguments: approval.args,
     });
     return () => { this.broker.revokeApproval(id); };
+  }
+
+  hasTool(turnId: string, approval: LiveMcpApproval): boolean {
+    const turn = this.#activeTurn;
+    const path = turn?.id === turnId ? turn.paths.get(approval.providerServerName) : undefined;
+    return path !== undefined && this.broker.hasTool(path, approval.toolName);
   }
 
   endTurn(turnId?: string): void {

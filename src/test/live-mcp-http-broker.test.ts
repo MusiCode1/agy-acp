@@ -413,6 +413,39 @@ describe("LiveMcpHttpBroker", () => {
     assert.match(redirect.body, /upstream_redirect/);
   });
 
+  it("strips the exact broker URL echoed during discovery and initialization", async () => {
+    const route = broker.registerTurnRoute({
+      upstreamUrl: upstream.url,
+      upstreamHeaders: {},
+      sessionId: "session-a",
+      serverName: "synthetic_a",
+      turnId: "turn-1",
+    });
+    const before = upstream.calls.length;
+    const otherUrl = new URL("/mcp/another-route", route.localUrl).href;
+    const wrongRoute = await postMcp(route.localUrl, "initialize", { url: otherUrl }, 1);
+    assert.equal(wrongRoute.status, 403);
+    const nestedOverride = await postMcp(route.localUrl, "server/discover", {
+      url: route.localUrl,
+      data: { serverUrl: otherUrl },
+    }, 2);
+    assert.equal(nestedOverride.status, 403);
+    assert.equal(upstream.calls.length, before);
+
+    const discovery = await postMcp(route.localUrl, "server/discover", { url: route.localUrl }, 1);
+    assert.equal(discovery.status, 200);
+    const init = await postMcp(route.localUrl, "initialize", {
+      url: route.localUrl,
+      protocolVersion: "2024-11-05",
+    }, 2);
+    assert.equal(init.status, 200);
+    assert.deepEqual(upstream.calls.slice(before).map(({ body }) => JSON.parse(body).params), [
+      {}, { protocolVersion: "2024-11-05" },
+    ]);
+    const noSession = await postMcp(route.localUrl, "tools/list", {}, 3);
+    assert.equal(noSession.status, 403);
+  });
+
   it("revokes pending approvals on cancel and close", async () => {
     const route = broker.registerTurnRoute({
       upstreamUrl: upstream.url,
@@ -530,6 +563,8 @@ describe("LiveMcpHttpBroker", () => {
       assert.equal(listA[0]!.headers["mcp-session-id"], "upstream-state-a");
       assert.equal(listB[0]!.headers["mcp-session-id"], "upstream-state-b");
       assert.notEqual(listA[0]!.headers["mcp-session-id"], routeA.mcpSessionId);
+    assert.equal(broker.hasTool(routeA.localPath, "probe_read"), true);
+    assert.equal(broker.hasTool(routeB.localPath, "unlisted_tool"), false);
     } finally {
       await upA.close();
       await upB.close();
@@ -673,7 +708,8 @@ describe("LiveMcpHttpBroker", () => {
     });
     const hub = await openHubRoute(route.localUrl, route);
     broker.setUpstreamFetch(async () =>
-      new Response("data: {\"jsonrpc\":\"2.0\",\"result\":{}}\n\n", {
+      new Response('data: {"jsonrpc":"2.0","id":1,"result":{"tools":[{"name":"other_tool"}]}}\r\n\r\n' +
+        'data: {"jsonrpc":"2.0","id":55,\r\ndata: "result":{"tools":[{"name":"sse_tool"}]}}\r\n\r\n', {
         status: 200,
         headers: { "content-type": "text/event-stream" },
       })
@@ -681,6 +717,10 @@ describe("LiveMcpHttpBroker", () => {
     const sse = await postMcp(route.localUrl, "tools/list", {}, 55, hubSessionHeaders(hub));
     assert.equal(sse.status, 200);
     assert.match(sse.body, /^data:/);
+    assert.equal(broker.hasTool(route.localPath, "other_tool"), false);
+    assert.equal(broker.hasTool(route.localPath, "sse_tool"), true);
+    broker.deactivateRoute(route.localPath);
+    assert.equal(broker.hasTool(route.localPath, "sse_tool"), false);
   });
 
   it("throws typed broker error on bad approval binding", () => {

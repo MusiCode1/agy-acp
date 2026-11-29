@@ -18,6 +18,7 @@ function snapshot(options: {
   otherArgs?: unknown;
   sourceCascade?: string;
   action?: string;
+  argumentsJson?: string;
 } = {}): CascadeStateUpdate {
   const index = options.index ?? 10;
   const step: CortexStep & { requestedInteraction: unknown; generic: unknown } = {
@@ -30,7 +31,7 @@ function snapshot(options: {
         trajectoryId: "trajectory-a",
         stepIndex: index,
       },
-      toolCall: { argumentsJson: JSON.stringify(args) },
+      toolCall: { argumentsJson: options.argumentsJson ?? JSON.stringify(args) },
     },
     requestedInteraction: { permission: { resource: {
       action: options.action ?? "mcp",
@@ -54,6 +55,32 @@ it("maps an approval to the explicit step, server and complete semantic argument
     providerServerName: "provider_a_current", clientServerName: "client-a",
     toolName: "shared_tool", args,
   }]);
+});
+
+it("normalizes the measured dynamic approval envelope without exposing the provider alias", () => {
+  const names = { ServerName: "provider_a_current", ToolName: "shared_tool" };
+  const argumentsJson = JSON.stringify({ ...names, Arguments: args });
+  const echoed = { ...names, Arguments: JSON.stringify(args) };
+  assert.deepEqual(readLiveMcpApprovals(snapshot({ argumentsJson, otherArgs: echoed }), context)[0]?.args, args);
+  for (const otherArgs of [
+    { ...echoed, ServerName: "provider_b_current" },
+    { ...echoed, ToolName: "other_tool" },
+    { ...echoed, Arguments: '{"tag":"wrong"}' },
+  ]) {
+    assert.deepEqual(readLiveMcpApprovals(snapshot({ argumentsJson, otherArgs }), context), []);
+  }
+});
+
+it("rejects ambiguous duplicate keys, including escaped and nested keys", () => {
+  assert.deepEqual(readLiveMcpApprovals(snapshot({
+    argumentsJson: String.raw`{"data":[{"n":7,"\u006e":8}]}`,
+    otherArgs: { data: [{ n: 8 }] },
+  }), context), []);
+  const names = { ServerName: "provider_a_current", ToolName: "shared_tool" };
+  assert.deepEqual(readLiveMcpApprovals(snapshot({
+    argumentsJson: JSON.stringify({ ...names, Arguments: { n: 8 } }),
+    otherArgs: { ...names, Arguments: '{"n":7,"n":8}' },
+  }), context), []);
 });
 
 it("drops previous or foreign steps, previous server names and inconsistent arguments", () => {

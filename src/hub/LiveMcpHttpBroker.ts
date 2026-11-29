@@ -114,6 +114,7 @@ type RouteState = {
   localMcpSessionId: string;
   /** Set only from upstream initialize response header. */
   upstreamMcpSessionId?: string;
+  tools: Set<string>;
 };
 
 type JsonRpcRequest = {
@@ -135,6 +136,20 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
   if (value === null || typeof value !== "object" || Array.isArray(value)) return false;
   const proto = Object.getPrototypeOf(value);
   return proto === Object.prototype || proto === null;
+}
+
+function recordToolCatalog(state: RouteState, id: string | number, text: string): void {
+  let value: unknown;
+  try {
+    value = JSON.parse(text);
+  } catch {
+    return;
+  }
+  if (!isPlainObject(value) || value.jsonrpc !== "2.0" || value.id !== id ||
+      !isPlainObject(value.result) || !Array.isArray(value.result.tools)) return;
+  for (const tool of value.result.tools) {
+    if (isPlainObject(tool) && typeof tool.name === "string" && tool.name) state.tools.add(tool.name);
+  }
 }
 
 function isFiniteJsonValue(value: unknown): boolean {
@@ -287,6 +302,7 @@ export class LiveMcpHttpBroker {
       approvals: [],
       seenRequestIds: new Set(),
       localMcpSessionId,
+      tools: new Set(),
     });
     return route;
   }
@@ -384,6 +400,11 @@ export class LiveMcpHttpBroker {
     return this.#routes.get(localPath)?.route;
   }
 
+  hasTool(localPath: string, tool: string): boolean {
+    const state = this.#routes.get(localPath);
+    return state?.active === true && state.tools.has(tool);
+  }
+
   async #handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
     let hubResponseStarted = false;
     try {
@@ -414,6 +435,15 @@ export class LiveMcpHttpBroker {
       this.#assertRouteUsable(state);
 
       const request = parseJsonRpc(body);
+      const echoesLocalUrl =
+        request.kind === "request" &&
+        (request.method === "server/discover" || request.method === "initialize") &&
+        request.params?.url === state.route.localUrl;
+      if (echoesLocalUrl && request.params) {
+        // agy echoes the addressed broker URL during discovery. It is local routing
+        // metadata and must never be forwarded to the fixed upstream.
+        delete request.params.url;
+      }
       const overrides = collectForbiddenOverrides(request.params);
       if (overrides.length > 0) {
         throw new LiveMcpBrokerError(
@@ -440,7 +470,7 @@ export class LiveMcpHttpBroker {
           "notification method not allowed on broker route"
         );
       }
-      this.#validateHubSessionHeader(req, state, request);
+      this.#validateHubSessionHeader(req, state, request, echoesLocalUrl);
       if (request.kind === "request") {
         if (state.seenRequestIds.has(request.id)) {
           throw new LiveMcpBrokerError("duplicate_request_id", "duplicate JSON-RPC id in transport");
@@ -512,14 +542,30 @@ export class LiveMcpHttpBroker {
       }
 
       const contentType = upstream.headers.get("content-type") ?? "application/json";
+      const catalogId = upstream.ok && request.kind === "request" && request.method === "tools/list"
+        ? request.id : undefined;
       if (contentType.includes("text/event-stream") && upstream.body) {
         res.writeHead(upstream.status, { "content-type": contentType, ...hubSessionHeader });
         hubResponseStarted = true;
         const reader = upstream.body.getReader();
+        const decoder = new TextDecoder();
+        let catalogBuffer: string | undefined = catalogId === undefined ? undefined : "";
         try {
           for (;;) {
             const chunk = await reader.read();
             if (chunk.done) break;
+            if (catalogBuffer !== undefined && catalogId !== undefined) {
+              const events = (catalogBuffer + decoder.decode(chunk.value, { stream: true })).split(/\r?\n\r?\n/);
+              catalogBuffer = events.pop() ?? "";
+              if (catalogBuffer.length > this.#maxBodyBytes) catalogBuffer = undefined;
+              for (const event of events) {
+                if (event.length > this.#maxBodyBytes) continue;
+                const data = event.split(/\r?\n/)
+                  .filter((line) => line.startsWith("data:"))
+                  .map((line) => line.slice(5).replace(/^ /, ""));
+                recordToolCatalog(state, catalogId, data.join("\n"));
+              }
+            }
             res.write(Buffer.from(chunk.value));
           }
         } catch (streamError) {
@@ -533,6 +579,9 @@ export class LiveMcpHttpBroker {
       }
 
       const responseBytes = Buffer.from(await upstream.arrayBuffer());
+      if (catalogId !== undefined && responseBytes.length <= this.#maxBodyBytes) {
+        recordToolCatalog(state, catalogId, responseBytes.toString("utf8"));
+      }
       res.writeHead(upstream.status, {
         "content-type": contentType,
         "content-length": String(responseBytes.length),
@@ -560,10 +609,11 @@ export class LiveMcpHttpBroker {
   #validateHubSessionHeader(
     req: IncomingMessage,
     state: RouteState,
-    request: ParsedInbound
+    request: ParsedInbound,
+    echoesLocalUrl: boolean
   ): void {
     const incoming = headerValue(req, "mcp-session-id");
-    if (request.method === "initialize") {
+    if (request.method === "initialize" || (request.method === "server/discover" && echoesLocalUrl)) {
       if (incoming && incoming !== state.localMcpSessionId) {
         throw new LiveMcpBrokerError("invalid_jsonrpc", "mcp-session-id mismatch on initialize");
       }

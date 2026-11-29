@@ -166,6 +166,7 @@ export function createSharedHubAgentApp(
       firstStepIndex: turn.liveStartStep ?? 0,
       servers: turn.mcpServers,
     }).filter((approval) => {
+      if (!workspace.hasTool(turn.id, approval)) return false;
       const key = `mcp:${approval.trajectoryId}:${approval.stepIndex}`;
       if (turn.permissionRequestIds.has(key)) return false;
       turn.permissionRequestIds.add(key);
