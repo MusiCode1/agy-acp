@@ -72,7 +72,10 @@ export function createSharedHubAgentApp(
   function cancelTurn(session: SharedHubSessionRecord): Promise<void> {
     const turn = session.activePrompt;
     if (!turn) return hub.cancelCascadeTurn(session.conversationId);
-    turn.cancellation ??= hub.cancelCascadeTurn(session.conversationId);
+    if (!turn.cancellation) {
+      if (hub.mode === "live") session.waitingForLiveIdle = true;
+      turn.cancellation = hub.cancelCascadeTurn(session.conversationId);
+    }
     return turn.cancellation;
   }
 
@@ -354,10 +357,7 @@ export function createSharedHubAgentApp(
       if (!turn || !session.turnInProgress) return;
       try {
         await cancelTurn(session);
-        if (session.activePrompt === turn) {
-          if (hub.mode === "live") session.waitingForLiveIdle = true;
-          settle(session, { stopReason: "cancelled" });
-        }
+        if (session.activePrompt === turn) settle(session, { stopReason: "cancelled" });
       } catch {
         if (session.activePrompt === turn) {
           session.turnStateUnknown = true;

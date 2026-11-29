@@ -52,7 +52,7 @@ export async function dispatchHubUpdate(
 
   const turn = session.activePrompt;
   const scopedUpdate = mode === "live" ? liveTurnFrame(update, session) : update;
-  if (mode === "live" && (!turn || turn.settled)) {
+  if (mode === "live" && (!turn || turn.settled || turn.cancellation)) {
     if (update.fullyIdle === true && update.status === "CASCADE_RUN_STATUS_IDLE") {
       session.waitingForLiveIdle = false;
     }
@@ -60,7 +60,7 @@ export async function dispatchHubUpdate(
   }
   const chunks = extractAssistantTextDeltas(scopedUpdate, deltas);
   if (mode === "live") {
-    if (!turn || turn.cancellation || turn.settled) return;
+    if (!turn) return;
     const steps = scopedUpdate.mainTrajectoryUpdate?.stepsUpdate?.steps ?? [];
     if (steps.some((step) => step.type === "CORTEX_STEP_TYPE_ERROR_MESSAGE")) {
       turn.settled = true;

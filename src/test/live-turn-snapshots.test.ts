@@ -104,3 +104,17 @@ it("live cancellation keeps the session gated until an idle update arrives", asy
   assert.equal(session.waitingForLiveIdle, false);
   assert.deepEqual(chunks, []);
 });
+
+it("live cancellation accepts explicit idle before the cancel RPC finishes", async () => {
+  const { session, start, update, chunks, outcomes } = scenario();
+  start();
+  const turn = session.activePrompt!;
+  turn.cancellation = new Promise(() => {});
+  session.waitingForLiveIdle = true;
+  await update(false, [planner("cancelled turn")], [1]);
+  assert.equal(session.waitingForLiveIdle, true);
+  await update(true);
+  assert.equal(session.waitingForLiveIdle, false);
+  assert.deepEqual(chunks, []);
+  assert.deepEqual(outcomes, []);
+});
