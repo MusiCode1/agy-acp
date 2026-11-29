@@ -27,7 +27,16 @@ export interface SharedHubSessionRecord {
   turnInProgress?: boolean;
   turnStateUnknown?: boolean;
   waitingForLiveIdle?: boolean;
+  liveCancelIdleDeadline?: number;
   liveStepCount?: number;
+}
+
+export function expireLiveCancelIdle(session: SharedHubSessionRecord): void {
+  const deadline = session.liveCancelIdleDeadline;
+  if (deadline === undefined || performance.now() < deadline) return;
+  session.liveCancelIdleDeadline = undefined;
+  session.waitingForLiveIdle = false;
+  session.turnStateUnknown = true;
 }
 
 export class SharedHubSessionRegistry {

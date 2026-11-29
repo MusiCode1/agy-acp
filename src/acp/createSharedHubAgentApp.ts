@@ -8,11 +8,12 @@ import {
 } from "@agentclientprotocol/sdk";
 import type { HubBackend, SyntheticPermissionRequest } from "../hub/types.js";
 import { WebSocketHubBackend } from "../hub/WebSocketHubBackend.js";
-import { SharedHubSessionRegistry, type SharedHubSessionRecord } from "./SharedHubSessionRegistry.js";
+import { expireLiveCancelIdle, SharedHubSessionRegistry, type SharedHubSessionRecord } from "./SharedHubSessionRegistry.js";
 import { dispatchHubUpdate } from "./hubUpdateToAcp.js";
 
 const VERIFIED_PROTOCOL = 1;
 const PERMISSION_TIMEOUT_MS = 30_000;
+const LIVE_CANCEL_IDLE_TIMEOUT_MS = 5_000;
 
 function buildInitializeResponse() {
   return {
@@ -73,7 +74,10 @@ export function createSharedHubAgentApp(
     const turn = session.activePrompt;
     if (!turn) return hub.cancelCascadeTurn(session.conversationId);
     if (!turn.cancellation) {
-      if (hub.mode === "live") session.waitingForLiveIdle = true;
+      if (hub.mode === "live") {
+        session.waitingForLiveIdle = true;
+        session.liveCancelIdleDeadline = performance.now() + LIVE_CANCEL_IDLE_TIMEOUT_MS;
+      }
       turn.cancellation = hub.cancelCascadeTurn(session.conversationId);
     }
     return turn.cancellation;
@@ -322,6 +326,7 @@ export function createSharedHubAgentApp(
         throw RequestError.internalError({ reason: "subscription_missing" });
       }
 
+      expireLiveCancelIdle(session);
       if (session.turnStateUnknown || session.waitingForLiveIdle) {
         throw RequestError.internalError({ reason: "hub_turn_state_unknown" });
       }
@@ -370,6 +375,7 @@ export function createSharedHubAgentApp(
       if (!existing) {
         return {};
       }
+      expireLiveCancelIdle(existing);
       registry.close(ctx.params.sessionId);
 
       try {

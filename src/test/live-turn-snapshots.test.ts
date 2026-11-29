@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { it } from "node:test";
 import type { AgentContext } from "@agentclientprotocol/sdk";
 import { dispatchHubUpdate } from "../acp/hubUpdateToAcp.js";
-import { SharedHubSessionRegistry } from "../acp/SharedHubSessionRegistry.js";
+import { expireLiveCancelIdle, SharedHubSessionRegistry } from "../acp/SharedHubSessionRegistry.js";
 import type { CascadeStateUpdate, CortexStep } from "../protocol/messages.js";
 
 function planner(text: string): CortexStep {
@@ -98,6 +98,7 @@ it("live cancellation keeps the session gated until an idle update arrives", asy
   start();
   session.activePrompt!.settled = true;
   session.waitingForLiveIdle = true;
+  session.liveCancelIdleDeadline = performance.now() + 5_000;
   await update(false, [planner("cancelled turn")], [1]);
   assert.equal(session.waitingForLiveIdle, true);
   await update(true, [planner("cancelled turn")], [1]);
@@ -111,10 +112,29 @@ it("live cancellation accepts explicit idle before the cancel RPC finishes", asy
   const turn = session.activePrompt!;
   turn.cancellation = new Promise(() => {});
   session.waitingForLiveIdle = true;
+  session.liveCancelIdleDeadline = performance.now() + 5_000;
   await update(false, [planner("cancelled turn")], [1]);
   assert.equal(session.waitingForLiveIdle, true);
   await update(true);
   assert.equal(session.waitingForLiveIdle, false);
   assert.deepEqual(chunks, []);
   assert.deepEqual(outcomes, []);
+});
+
+it("a cancellation without timely idle leaves the turn state unknown", async () => {
+  const { session, update } = scenario();
+  session.waitingForLiveIdle = true;
+  session.liveCancelIdleDeadline = performance.now() - 1;
+  await update(true);
+  assert.equal(session.turnStateUnknown, true);
+  assert.equal(session.liveCancelIdleDeadline, undefined);
+});
+
+it("a new request can expire cancellation even without another hub update", () => {
+  const { session } = scenario();
+  session.waitingForLiveIdle = true;
+  session.liveCancelIdleDeadline = performance.now() - 1;
+  expireLiveCancelIdle(session);
+  assert.equal(session.turnStateUnknown, true);
+  assert.equal(session.waitingForLiveIdle, false);
 });

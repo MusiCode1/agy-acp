@@ -1,7 +1,7 @@
 import type { CascadeStateUpdate, CortexStep } from "../protocol/messages.js";
 import type { AgentContext } from "@agentclientprotocol/sdk";
 import { methods, RequestError } from "@agentclientprotocol/sdk";
-import type { SharedHubSessionRecord } from "./SharedHubSessionRegistry.js";
+import { expireLiveCancelIdle, type SharedHubSessionRecord } from "./SharedHubSessionRegistry.js";
 import { extractAssistantTextDeltas } from "../hub/hubTextMapping.js";
 
 const deltaState = new WeakMap<SharedHubSessionRecord, Map<string, string>>();
@@ -53,8 +53,10 @@ export async function dispatchHubUpdate(
   const turn = session.activePrompt;
   const scopedUpdate = mode === "live" ? liveTurnFrame(update, session) : update;
   if (mode === "live" && (!turn || turn.settled || turn.cancellation)) {
+    expireLiveCancelIdle(session);
     if (update.fullyIdle === true && update.status === "CASCADE_RUN_STATUS_IDLE") {
       session.waitingForLiveIdle = false;
+      session.liveCancelIdleDeadline = undefined;
     }
     return;
   }
