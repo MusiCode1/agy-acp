@@ -379,6 +379,52 @@ describe("LiveMcpHttpBroker", () => {
     assert.equal(broker.pendingApprovalCount(route.localPath), 1);
   });
 
+  it("sends the approved copy of tool arguments after validating the request", async () => {
+    const route = broker.registerTurnRoute({
+      upstreamUrl: upstream.url,
+      upstreamHeaders: { "X-Probe-Identity": "A" },
+      sessionId: "session-a",
+      serverName: "synthetic_a",
+      turnId: "turn-1",
+    });
+    const hub = await openHubRoute(route.localUrl, route);
+    const args = { url: "fixture://document", details: { headers: ["example"] } };
+    const supplied = structuredClone(args);
+    const input = { name: "probe_read", arguments: args };
+    broker.issueApproval(route.localPath, {
+      sessionId: "session-a",
+      turnId: "turn-1",
+      stepIndex: 1,
+      serverName: "synthetic_a",
+      toolName: input.name,
+      arguments: supplied,
+    });
+    supplied.url = "fixture://other";
+    supplied.details.headers[0] = "changed";
+
+    const before = upstream.calls.length;
+    const overridden = await postMcp(route.localUrl, "tools/call", {
+      ...input, url: "fixture://unexpected",
+    }, 2, hubSessionHeaders(hub));
+    assert.equal(overridden.status, 403);
+    assert.match(overridden.body, /forbidden_target_override/);
+
+    const modified = await postMcp(route.localUrl, "tools/call", {
+      ...input, arguments: supplied,
+    }, 3, hubSessionHeaders(hub));
+    assert.equal(modified.status, 403);
+    assert.match(modified.body, /approval_mismatch/);
+    assert.equal(upstream.calls.length, before);
+    assert.equal(broker.pendingApprovalCount(route.localPath), 1);
+
+    const accepted = await postMcp(route.localUrl, "tools/call", input, 4, hubSessionHeaders(hub));
+    assert.equal(accepted.status, 200);
+    assert.equal(upstream.calls.length, before + 1);
+    assert.deepEqual(JSON.parse(upstream.calls[before]!.body).params, input);
+    assert.equal(upstream.calls[before]!.headers["x-probe-identity"], "A");
+    assert.equal(broker.pendingApprovalCount(route.localPath), 0);
+  });
+
   it("rejects inactive route after rotation even with fresh identical approval", async () => {
     const binding = {
       upstreamUrl: upstream.url,

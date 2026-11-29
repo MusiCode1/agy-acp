@@ -347,6 +347,7 @@ export class LiveMcpHttpBroker {
     const approvalId = crypto.randomUUID();
     state.approvals.push({
       ...grant,
+      arguments: structuredClone(grant.arguments),
       approvalId,
       consumed: false,
       expiresAt: Date.now() + this.#approvalTtlMs,
@@ -444,7 +445,10 @@ export class LiveMcpHttpBroker {
           delete request.params.capabilities.elicitation;
         }
       }
-      const overrides = collectForbiddenOverrides(request.params);
+      const isToolRequest = request.kind === "request" && request.method === "tools/call";
+      const params = request.params ?? {};
+      const { arguments: _toolInput, ...toolEnvelope } = isToolRequest ? params : {};
+      const overrides = collectForbiddenOverrides(isToolRequest ? toolEnvelope : params);
       if (overrides.length > 0) {
         throw new LiveMcpBrokerError(
           "forbidden_target_override",
@@ -479,9 +483,11 @@ export class LiveMcpHttpBroker {
       }
 
       this.#assertRouteUsable(state);
-      let consumedApprovalId: string | undefined;
-      if (request.method === "tools/call" && request.kind === "request") {
-        consumedApprovalId = this.#consumeApproval(state, request);
+      let upstreamParams = params;
+      if (isToolRequest) {
+        const ticket = this.#consumeApproval(state, request);
+        // Tool data comes from the consumed approval, not from the transport request.
+        upstreamParams = { ...toolEnvelope, name: ticket.toolName, arguments: ticket.arguments };
       }
 
       const upstreamBody =
@@ -489,13 +495,13 @@ export class LiveMcpHttpBroker {
           ? JSON.stringify({
               jsonrpc: "2.0",
               method: request.method,
-              params: request.params ?? {},
+              params: upstreamParams,
             })
           : JSON.stringify({
               jsonrpc: "2.0",
               id: request.id,
               method: request.method,
-              params: request.params ?? {},
+              params: upstreamParams,
             });
 
       const headers: Record<string, string> = {
@@ -621,7 +627,7 @@ export class LiveMcpHttpBroker {
     }
   }
 
-  #consumeApproval(state: RouteState, request: JsonRpcRequest): string {
+  #consumeApproval(state: RouteState, request: JsonRpcRequest): ApprovalTicket {
     this.#purgeExpiredApprovals(state);
     const params = request.params ?? {};
     const toolName = typeof params.name === "string" ? params.name : "";
@@ -647,7 +653,7 @@ export class LiveMcpHttpBroker {
     }
     match.consumed = true;
     this.#approvalIndex.delete(match.approvalId);
-    return match.approvalId;
+    return match;
   }
 
   #assertRouteUsable(state: RouteState): void {
