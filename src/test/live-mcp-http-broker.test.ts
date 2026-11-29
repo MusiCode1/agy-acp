@@ -240,6 +240,12 @@ describe("LiveMcpHttpBroker", () => {
       }
       assert.equal(res.status, method === "notifications/initialized" ? 202 : 200, `${method} status`);
     }
+    const initialized = upstream.calls.find((call) =>
+      JSON.parse(call.body).method === "notifications/initialized"
+    );
+    assert.ok(initialized);
+    assert.equal(Object.hasOwn(JSON.parse(initialized.body), "id"), false);
+    assert.equal(initialized.headers.accept, "application/json, text/event-stream");
     assert.equal(
       upstream.calls.filter((c) => JSON.parse(c.body).method === "tools/call").length,
       0
@@ -338,6 +344,39 @@ describe("LiveMcpHttpBroker", () => {
     assert.equal(wrongRoute.status, 403);
     assert.match(wrongRoute.body, /approval_required/);
     assert.equal(upstream.calls.filter((c) => JSON.parse(c.body).method === "tools/call").length, 0);
+  });
+
+  it("rejects nested arrays substituted for objects and objects substituted for arrays", async () => {
+    const route = broker.registerTurnRoute({
+      upstreamUrl: upstream.url,
+      upstreamHeaders: {},
+      sessionId: "session-a",
+      serverName: "synthetic_a",
+      turnId: "turn-1",
+    });
+    const hub = await openHubRoute(route.localUrl, route);
+    broker.issueApproval(route.localPath, {
+      sessionId: "session-a",
+      turnId: "turn-1",
+      stepIndex: 1,
+      serverName: "synthetic_a",
+      toolName: "probe_read",
+      arguments: { values: [1], options: {} },
+    });
+    const before = upstream.calls.length;
+    for (const [id, args] of [
+      [2, { values: { "0": 1 }, options: {} }],
+      [3, { values: [1], options: [] }],
+    ] as const) {
+      const response = await postMcp(route.localUrl, "tools/call", {
+        name: "probe_read",
+        arguments: args,
+      }, id, hubSessionHeaders(hub));
+      assert.equal(response.status, 403);
+      assert.match(response.body, /approval_mismatch/);
+    }
+    assert.equal(upstream.calls.length, before);
+    assert.equal(broker.pendingApprovalCount(route.localPath), 1);
   });
 
   it("rejects inactive route after rotation even with fresh identical approval", async () => {
