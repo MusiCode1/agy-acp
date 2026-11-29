@@ -458,7 +458,9 @@ export class SharedHubWebSocketClient {
       if (msg.type === "error" || msg.error || msg.payload?.error || msg.code ||
           (msg.status !== undefined && msg.status >= 400) ||
           (msg.statusCode !== undefined && msg.statusCode >= 400)) {
-        pending.reject(new Error(`${pending.procedure} rejected by hub`));
+        pending.reject(Object.assign(new Error(`${pending.procedure} rejected by hub`), {
+          statusCode: msg.statusCode ?? msg.status,
+        }));
       } else {
         pending.resolve(pending.lastPayload ?? {});
       }

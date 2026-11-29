@@ -1,7 +1,7 @@
 import crypto from "node:crypto";
 import { chmod, mkdir, mkdtemp, readFile, realpath, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { dirname, join, sep } from "node:path";
+import { dirname, isAbsolute, join, relative, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { cwdToWorkspaceUri } from "./liveWire.js";
 import type {
@@ -43,13 +43,19 @@ export interface LiveMcpOwnedProjectState {
   configRootUri: string;
   startCascadeCommitted: boolean;
   lastProposedCascadeId?: string;
+  conversationId?: string;
+  expectedProject: HubLocalProject;
 }
 
-export interface LiveMcpPendingDetachRecord {
+interface OwnedProjectCleanupRecord {
   projectId: string;
-  conversationId?: string;
   configRootPath: string;
   workspaceUri: string;
+}
+
+export interface LiveMcpPendingDetachRecord extends OwnedProjectCleanupRecord {
+  conversationId?: string;
+  unopenedProject?: HubLocalProject;
 }
 
 export interface LiveMcpProjectHub extends HubProjectRpcClient {
@@ -86,7 +92,8 @@ export function assertLoopbackMcpServers(servers: LiveMcpLoopbackServerRecord[])
 }
 
 function isPathInsideWorkspace(workspaceCwd: string, targetPath: string): boolean {
-  return targetPath === workspaceCwd || targetPath.startsWith(`${workspaceCwd}${sep}`);
+  const path = relative(workspaceCwd, targetPath);
+  return !isAbsolute(path) && path !== ".." && !path.startsWith(`..${sep}`);
 }
 
 async function assertConfigParentOutsideWorkspace(
@@ -204,13 +211,14 @@ export class LiveMcpOwnedProject {
     configParentDir?: string;
     projectId?: string;
     hub: HubProjectRpcClient;
+    cleanup?: LiveMcpProjectCleanupQueue;
   }): Promise<LiveMcpOwnedProject> {
     const workspaceCwd = await resolveCanonicalCwd(options.workspaceCwd);
     const workspaceUri = cwdToWorkspaceUri(workspaceCwd);
     assertLoopbackMcpServers(Object.values(options.mcpDocument.mcpServers));
-    await assertConfigParentOutsideWorkspace(workspaceCwd, options.configParentDir);
+    const configParent = await assertConfigParentOutsideWorkspace(workspaceCwd, options.configParentDir);
 
-    const configRootPath = await createOwnedConfigRoot(options.configParentDir);
+    const configRootPath = await createOwnedConfigRoot(configParent);
     await assertConfigRootOutsideWorkspace(workspaceCwd, configRootPath);
     const configRootUri = cwdToWorkspaceUri(configRootPath);
     try {
@@ -236,11 +244,14 @@ export class LiveMcpOwnedProject {
       backend: HUB_PROJECT_BACKEND_LOCAL,
       project,
     };
+    const rollback = () => rollbackUnopened(options.hub, {
+      projectId, configRootPath, workspaceUri, unopenedProject: project,
+    }, options.cleanup);
 
     try {
       await options.hub.createProject(createReq);
     } catch (err) {
-      await rm(configRootPath, { recursive: true, force: true });
+      await rollback();
       throw new LiveMcpProjectError("create_project_failed", "CreateProject rejected", {
         cause: err,
       });
@@ -250,7 +261,7 @@ export class LiveMcpOwnedProject {
     try {
       loaded = await options.hub.readProject(projectId);
     } catch (err) {
-      await rollbackUnopened({ hub: options.hub, projectId, configRootPath });
+      await rollback();
       throw new LiveMcpProjectError("read_project_mismatch", "ReadProject failed after create", {
         cause: err,
       });
@@ -258,14 +269,14 @@ export class LiveMcpOwnedProject {
 
     const resources = loaded.project?.projectResources?.resources;
     if (loaded.project?.id !== projectId || !resources) {
-      await rollbackUnopened({ hub: options.hub, projectId, configRootPath });
+      await rollback();
       throw new LiveMcpProjectError("read_project_mismatch", "ReadProject returned unexpected project");
     }
 
     try {
       assertProjectResourceOrder(resources, workspaceUri, configRootUri);
     } catch (err) {
-      await rollbackUnopened({ hub: options.hub, projectId, configRootPath });
+      await rollback();
       throw err;
     }
 
@@ -276,6 +287,7 @@ export class LiveMcpOwnedProject {
       configRootPath,
       configRootUri,
       startCascadeCommitted: false,
+      expectedProject: project,
     });
   }
 
@@ -293,31 +305,30 @@ export class LiveMcpOwnedProject {
     const proposedCascadeId = options?.proposedCascadeId ?? crypto.randomUUID();
     this.state.lastProposedCascadeId = proposedCascadeId;
     this.state.startCascadeCommitted = true;
-    try {
-      return await hub.startCascade({
-        proposedCascadeId,
-        projectEnvConfig: this.projectEnvConfig(),
-        requestedModel: options?.requestedModel,
-        mcpTag: options?.mcpTag,
-      });
-    } catch (err) {
-      throw err;
-    }
+    const started = await hub.startCascade({
+      proposedCascadeId,
+      projectEnvConfig: this.projectEnvConfig(),
+      requestedModel: options?.requestedModel,
+      mcpTag: options?.mcpTag,
+    });
+    this.state.conversationId = started.conversationId;
+    return started;
   }
 
   /** Pre-open failure — DeleteProject plus remove the owned config root. */
-  async rollbackBeforeOpen(hub: HubProjectRpcClient): Promise<void> {
+  async rollbackBeforeOpen(hub: HubProjectRpcClient, queue?: LiveMcpProjectCleanupQueue): Promise<void> {
     if (this.state.startCascadeCommitted) {
       throw new LiveMcpProjectError(
         "delete_after_start_forbidden",
         "cannot DeleteProject after StartCascade was attempted; detach config root only"
       );
     }
-    await rollbackUnopened({
-      hub,
+    await rollbackUnopened(hub, {
       projectId: this.state.projectId,
       configRootPath: this.state.configRootPath,
-    });
+      workspaceUri: this.state.workspaceUri,
+      unopenedProject: this.state.expectedProject,
+    }, queue);
   }
 
   /**
@@ -377,6 +388,7 @@ export class LiveMcpOwnedProject {
         projectId: this.state.projectId,
         configRootPath: this.state.configRootPath,
         workspaceUri: this.state.workspaceUri,
+        conversationId: this.state.conversationId ?? this.state.lastProposedCascadeId,
       });
       throw err;
     }
@@ -407,7 +419,7 @@ async function localCleanupConfigRoot(configRootPath: string): Promise<void> {
 
 function readProjectConfirmsDetach(
   project: HubLocalProject | undefined,
-  state: LiveMcpOwnedProjectState
+  state: Pick<LiveMcpOwnedProjectState, "projectId" | "workspaceUri">
 ): boolean {
   return (
     project?.id === state.projectId &&
@@ -416,25 +428,47 @@ function readProjectConfirmsDetach(
   );
 }
 
-async function rollbackUnopened(options: {
-  hub: HubProjectRpcClient;
-  projectId: string;
-  configRootPath: string;
-}): Promise<void> {
-  const deleteReq: DeleteProjectHubRequest = {
-    id: options.projectId,
-    backend: HUB_PROJECT_BACKEND_LOCAL,
-  };
+async function removeUnopenedProject(
+  hub: HubProjectRpcClient,
+  expected: HubLocalProject
+): Promise<void> {
+  let project: HubLocalProject | undefined;
   try {
-    await options.hub.deleteProject(deleteReq);
-  } catch {
-    /* best-effort — local tree must still go */
+    ({ project } = await hub.readProject(expected.id));
+  } catch (error) {
+    if ((error as { statusCode?: number } | null)?.statusCode === 404) return;
+    throw error;
   }
-  await rm(options.configRootPath, { recursive: true, force: true });
+  if (project?.id !== expected.id || project.name !== expected.name ||
+      project.backendType !== expected.backendType) {
+    throw new LiveMcpProjectError("read_project_mismatch", "cannot verify unopened project ownership");
+  }
+  const expectedResources = expected.projectResources.resources;
+  assertProjectResourceOrder(project.projectResources?.resources ?? [],
+    expectedResources[0]!.folderUri, expectedResources[1]!.folderUri);
+  const deleteReq: DeleteProjectHubRequest = { id: expected.id, backend: HUB_PROJECT_BACKEND_LOCAL };
+  await hub.deleteProject(deleteReq);
+}
+
+async function rollbackUnopened(
+  hub: HubProjectRpcClient,
+  record: LiveMcpPendingDetachRecord & { unopenedProject: HubLocalProject },
+  queue?: LiveMcpProjectCleanupQueue
+): Promise<void> {
+  const outcomes = await Promise.allSettled([
+    localCleanupConfigRoot(record.configRootPath),
+    removeUnopenedProject(hub, record.unopenedProject),
+  ]);
+  const failed = outcomes.find((result) => result.status === "rejected");
+  if (failed) {
+    if (!queue) throw failed.reason;
+    queue.remember(record);
+  }
 }
 
 export class LiveMcpProjectCleanupQueue {
   readonly #pending = new Map<string, LiveMcpPendingDetachRecord>();
+  readonly #retrying = new Set<string>();
 
   remember(record: LiveMcpPendingDetachRecord): void {
     this.#pending.set(record.projectId, record);
@@ -450,11 +484,19 @@ export class LiveMcpProjectCleanupQueue {
 
   async retryDetachedRoots(
     hub: HubProjectRpcClient,
-    canRetry: (record: LiveMcpPendingDetachRecord) => Promise<boolean> = async () => true
+    canRetry: (record: LiveMcpPendingDetachRecord) => Promise<boolean>
   ): Promise<void> {
     for (const record of this.#pending.values()) {
+      if (this.#retrying.has(record.projectId)) continue;
+      this.#retrying.add(record.projectId);
       try {
         if (!(await canRetry(record))) continue;
+        if (record.unopenedProject) {
+          await removeUnopenedProject(hub, record.unopenedProject);
+          await localCleanupConfigRoot(record.configRootPath);
+          if (this.#pending.get(record.projectId) === record) this.forget(record.projectId);
+          continue;
+        }
         const existing = await hub.readProject(record.projectId);
         const project = existing.project;
         if (!project || project.id !== record.projectId) {
@@ -475,22 +517,17 @@ export class LiveMcpProjectCleanupQueue {
             project: { ...project, projectResources: { resources: remaining } },
           });
           const confirmed = await hub.readProject(record.projectId);
-          if (!readProjectConfirmsDetach(confirmed.project, {
-            projectId: record.projectId,
-            workspaceCwd: "",
-            workspaceUri: record.workspaceUri,
-            configRootPath: record.configRootPath,
-            configRootUri: configUri,
-            startCascadeCommitted: true,
-          })) {
+          if (!readProjectConfirmsDetach(confirmed.project, record)) {
             continue;
           }
         }
 
-        await bestEffortLocalCleanup(record.configRootPath);
-        this.#pending.delete(record.projectId);
+        await localCleanupConfigRoot(record.configRootPath);
+        if (this.#pending.get(record.projectId) === record) this.forget(record.projectId);
       } catch {
         /* keep for a later hub reconnect */
+      } finally {
+        this.#retrying.delete(record.projectId);
       }
     }
   }

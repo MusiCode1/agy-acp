@@ -224,7 +224,8 @@ export function createSharedHubAgentApp(
   }
 
   const retryMcpCleanup = () => mcpCleanup.retryDetachedRoots(hub, async (record) =>
-    !record.conversationId || (await readIdleTrajectory(record.conversationId)) !== undefined
+    record.unopenedProject !== undefined ||
+    (record.conversationId !== undefined && (await readIdleTrajectory(record.conversationId)) !== undefined)
   );
 
   const reconnectOnce = async (): Promise<void> => {
@@ -420,7 +421,7 @@ export function createSharedHubAgentApp(
       const workspace = hub.mode === "live" && liveMcp && ctx.params.mcpServers?.length
         ? await LiveMcpWorkspaceSession.prepare({
             sessionId: acpSessionId, cwd, servers: ctx.params.mcpServers,
-            configParentDir: liveMcp.configParentDir, broker: liveMcp.broker, hub,
+            configParentDir: liveMcp.configParentDir, broker: liveMcp.broker, hub, cleanup: mcpCleanup,
           }).catch(() => { throw RequestError.invalidParams({ reason: "mcp_probe_registration_failed" }); })
         : undefined;
       const started = await (workspace

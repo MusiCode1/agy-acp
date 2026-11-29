@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import crypto from "node:crypto";
-import { mkdir, mkdtemp, rm, stat } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it, before, after } from "node:test";
@@ -17,6 +17,7 @@ import {
 import { assertStartCascadeRouting, cwdToWorkspaceUri } from "../hub/liveWire.js";
 import { SharedHubWebSocketClient } from "../hub/SharedHubWebSocketClient.js";
 import { SyntheticHubProjectFixtureServer } from "./live-mcp-project-fixture.js";
+import type { HubLocalProject, HubProjectRpcClient } from "../hub/types.js";
 
 describe("live MCP owned project infrastructure", () => {
   let fixture: SyntheticHubProjectFixtureServer;
@@ -223,6 +224,68 @@ describe("live MCP owned project infrastructure", () => {
     }
   });
 
+  it("rejects the filesystem root as a workspace before allocating or registering MCP config", async () => {
+    const configParentDir = await mkdtemp(join(tmpdir(), "agy-root-workspace-"));
+    let creates = 0;
+    const hub: HubProjectRpcClient = {
+      createProject: async () => { creates++; return {}; },
+      readProject: async () => ({}),
+      updateProject: async () => ({}),
+      deleteProject: async () => ({}),
+    };
+    try {
+      await assert.rejects(LiveMcpOwnedProject.prepare({
+        workspaceCwd: "/", configParentDir, label: "root", mcpDocument: { mcpServers: {} }, hub,
+      }), { code: "config_parent_inside_cwd" });
+      assert.equal(creates, 0);
+      assert.deepEqual(await readdir(configParentDir), []);
+    } finally {
+      await rm(configParentDir, { recursive: true, force: true });
+    }
+  });
+
+  it("reconciles a lost create response without deleting an unverified project", async () => {
+    const scratch = await mkdtemp(join(tmpdir(), "agy-lost-create-"));
+    const cwd = join(scratch, "workspace");
+    await mkdir(cwd);
+    let saved: HubLocalProject | undefined;
+    let disconnected = true;
+    let showForeign = false;
+    let deletes = 0;
+    const hub: HubProjectRpcClient = {
+      createProject: async ({ project }) => { saved = project; throw new Error("reply lost"); },
+      readProject: async (id) => {
+        if (disconnected) throw new Error("disconnected");
+        assert.equal(id, saved?.id);
+        return { project: showForeign && saved ? { ...saved, name: "foreign" } : saved };
+      },
+      updateProject: async () => { throw new Error("unexpected update"); },
+      deleteProject: async ({ id }) => { assert.equal(id, saved?.id); deletes++; return {}; },
+    };
+    const queue = new LiveMcpProjectCleanupQueue();
+    try {
+      await assert.rejects(LiveMcpOwnedProject.prepare({
+        workspaceCwd: cwd, configParentDir: scratch, label: "lost", mcpDocument: { mcpServers: {} },
+        hub, cleanup: queue,
+      }), { code: "create_project_failed" });
+      assert.equal(queue.snapshot()[0]?.projectId, saved?.id);
+      assert.deepEqual(await readdir(scratch), ["workspace"]);
+      assert.equal(deletes, 0);
+
+      disconnected = false;
+      showForeign = true;
+      await queue.retryDetachedRoots(hub, async () => true);
+      assert.equal(deletes, 0);
+      assert.equal(queue.snapshot().length, 1);
+      showForeign = false;
+      await queue.retryDetachedRoots(hub, async () => true);
+      assert.equal(deletes, 1);
+      assert.equal(queue.snapshot().length, 0);
+    } finally {
+      await rm(scratch, { recursive: true, force: true });
+    }
+  });
+
   it("atomic config rotation for a later turn", async () => {
     const root = await mkdtemp(join(tmpdir(), "agy-rotate-"));
     const first = buildLoopbackMcpConfig({
@@ -266,10 +329,27 @@ describe("live MCP owned project infrastructure", () => {
         configRootPath: owned.state.configRootPath,
         workspaceUri: owned.state.workspaceUri,
       });
-      await queue.retryDetachedRoots(hub);
+      await queue.retryDetachedRoots(hub, async () => false);
+      assert.equal(queue.snapshot().length, 1);
+      const active = await hub.readProject(owned.state.projectId);
+      assert.equal(active.project?.projectResources?.resources?.length, 2);
+      await queue.retryDetachedRoots(hub, async () => true);
       assert.equal(queue.snapshot().length, 0);
       const after = await hub.readProject(owned.state.projectId);
       assert.equal(after.project?.projectResources?.resources?.length, 1);
+
+      const blocker = join(scratch, "blocker");
+      await writeFile(blocker, "");
+      queue.remember({
+        projectId: owned.state.projectId,
+        configRootPath: join(blocker, "owned"),
+        workspaceUri: cwdToWorkspaceUri(cwd),
+      });
+      await queue.retryDetachedRoots(hub, async () => true);
+      assert.equal(queue.snapshot().length, 1);
+      await rm(blocker);
+      await queue.retryDetachedRoots(hub, async () => true);
+      assert.equal(queue.snapshot().length, 0);
 
       const stale = new LiveMcpProjectCleanupQueue();
       stale.remember({
@@ -277,7 +357,7 @@ describe("live MCP owned project infrastructure", () => {
         configRootPath: join(scratch, "missing"),
         workspaceUri: cwdToWorkspaceUri(cwd),
       });
-      await stale.retryDetachedRoots(hub);
+      await stale.retryDetachedRoots(hub, async () => true);
       assert.equal(stale.snapshot().length, 1);
     } finally {
       await hub.close();

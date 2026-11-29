@@ -71,6 +71,7 @@ export class LiveMcpWorkspaceSession {
     configParentDir: string;
     hub: LiveMcpProjectHub;
     broker: LiveMcpHttpBroker;
+    cleanup: LiveMcpProjectCleanupQueue;
   }): Promise<LiveMcpWorkspaceSession> {
     const servers = parseServers(options.servers);
     const existingConfig = await lstat(join(options.cwd, ".agents", "mcp_config.json")).catch((error: NodeJS.ErrnoException) => {
@@ -84,6 +85,7 @@ export class LiveMcpWorkspaceSession {
       mcpDocument: { mcpServers: {} },
       configParentDir: options.configParentDir,
       hub: options.hub,
+      cleanup: options.cleanup,
     });
     return new LiveMcpWorkspaceSession(options.sessionId, project, options.broker, servers);
   }
