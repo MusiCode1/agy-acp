@@ -224,6 +224,7 @@ export class LiveMcpHttpBroker {
   readonly #routes = new Map<string, RouteState>();
   readonly #approvalIndex = new Map<string, string>();
   #server: Server | null = null;
+  #shutdown = new AbortController();
   #port = 0;
   readonly #closedSessions = new Set<string>();
   readonly #cancelledTurns = new Set<string>();
@@ -250,8 +251,10 @@ export class LiveMcpHttpBroker {
     if (this.#server) {
       return { port: this.#port, baseUrl: `http://127.0.0.1:${this.#port}` };
     }
+    this.#shutdown = new AbortController();
+    const signal = this.#shutdown.signal;
     this.#server = createServer((req, res) => {
-      void this.#handle(req, res);
+      void this.#handle(req, res, signal);
     });
     await new Promise<void>((resolve, reject) => {
       this.#server!.once("error", reject);
@@ -268,7 +271,9 @@ export class LiveMcpHttpBroker {
         resolve();
         return;
       }
+      this.#shutdown.abort();
       this.#server.close((err) => (err ? reject(err) : resolve()));
+      this.#server.closeAllConnections();
     });
     this.#server = null;
     this.#routes.clear();
@@ -407,7 +412,7 @@ export class LiveMcpHttpBroker {
     return state?.active === true && state.tools.has(tool);
   }
 
-  async #handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
+  async #handle(req: IncomingMessage, res: ServerResponse, shutdown: AbortSignal): Promise<void> {
     let hubResponseStarted = false;
     try {
       if (req.headers.origin !== undefined) {
@@ -431,6 +436,7 @@ export class LiveMcpHttpBroker {
       this.#assertRouteUsable(state);
 
       const body = await readBody(req, this.#maxBodyBytes);
+      shutdown.throwIfAborted();
       if (this.pauseAfterBodyMs > 0) {
         await new Promise((resolve) => setTimeout(resolve, this.pauseAfterBodyMs));
       }
@@ -526,7 +532,7 @@ export class LiveMcpHttpBroker {
         headers,
         body: upstreamBody,
         redirect: "manual",
-        signal: AbortSignal.timeout(this.#upstreamTimeoutMs),
+        signal: AbortSignal.any([shutdown, AbortSignal.timeout(this.#upstreamTimeoutMs)]),
       });
       if (upstream.status >= 300 && upstream.status < 400) {
         throw new LiveMcpBrokerError("upstream_redirect", "upstream redirect blocked", 502);
@@ -594,6 +600,7 @@ export class LiveMcpHttpBroker {
       hubResponseStarted = true;
       res.end(responseBytes);
     } catch (error) {
+      if (shutdown.aborted || res.destroyed) return;
       if (hubResponseStarted || res.headersSent) {
         if (!res.writableEnded) res.end();
         return;
