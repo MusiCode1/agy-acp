@@ -1,6 +1,7 @@
+import type { AgentContext } from "@agentclientprotocol/sdk";
 import assert from "node:assert/strict";
 import { it } from "node:test";
-import { readLiveMcpApprovals } from "../acp/liveMcpApproval.js";
+import { readLiveMcpApprovals, requestLiveMcpApproval } from "../acp/liveMcpApproval.js";
 import type { CascadeStateUpdate, CortexStep } from "../protocol/messages.js";
 
 const context = {
@@ -70,4 +71,50 @@ it("drops previous or foreign steps, previous server names and inconsistent argu
   const noIndex = snapshot();
   noIndex.mainTrajectoryUpdate!.stepsUpdate!.indices = [];
   assert.deepEqual(readLiveMcpApprovals(noIndex, context), []);
+});
+
+it("issues one approval before acknowledging it to the hub and revokes it on RPC failure", async () => {
+  const approval = readLiveMcpApprovals(snapshot(), context)[0]!;
+  const events: string[] = [];
+  const clientContext = {
+    request: async () => {
+      events.push("requested");
+      return { outcome: { outcome: "selected", optionId: "allow-once" } };
+    },
+  } as unknown as AgentContext;
+  await assert.rejects(requestLiveMcpApproval(clientContext, approval, {
+    sessionId: "A",
+    requestId: "request-10",
+    signal: new AbortController().signal,
+    isActive: () => true,
+    issueApproval: () => {
+      events.push("issued");
+      return () => { events.push("revoked"); };
+    },
+    respondToHub: async (allow) => {
+      assert.equal(allow, true);
+      events.push("rpc");
+      throw new Error("synthetic raw provider detail");
+    },
+  }), { message: "hub rejected MCP permission response" });
+  assert.deepEqual(events, ["requested", "issued", "rpc", "revoked"]);
+});
+
+it("a client reply after the turn ends cannot grant or forward approval", async () => {
+  const approval = readLiveMcpApprovals(snapshot(), context)[0]!;
+  const abort = new AbortController();
+  const clientContext = {
+    request: async () => {
+      abort.abort();
+      return { outcome: { outcome: "selected", optionId: "allow-once" } };
+    },
+  } as unknown as AgentContext;
+  await requestLiveMcpApproval(clientContext, approval, {
+    sessionId: "A",
+    requestId: "request-10",
+    signal: abort.signal,
+    isActive: () => true,
+    issueApproval: () => { throw new Error("approval after abort"); },
+    respondToHub: async () => { throw new Error("hub RPC after abort"); },
+  });
 });

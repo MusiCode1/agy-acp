@@ -1,3 +1,4 @@
+import { methods, type AgentContext } from "@agentclientprotocol/sdk";
 import { isDeepStrictEqual } from "node:util";
 import { z } from "zod";
 import type { CascadeStateUpdate } from "../protocol/messages.js";
@@ -97,4 +98,46 @@ export function readLiveMcpApprovals(
     });
   }
   return approvals;
+}
+
+export async function requestLiveMcpApproval(
+  ctx: AgentContext,
+  approval: LiveMcpApproval,
+  options: {
+    sessionId: string;
+    requestId: string;
+    signal: AbortSignal;
+    isActive: () => boolean;
+    issueApproval: () => () => void;
+    respondToHub: (allow: boolean) => Promise<void>;
+  }
+): Promise<void> {
+  if (options.signal.aborted || !options.isActive()) return;
+  const result = await ctx.request(methods.client.session.requestPermission, {
+    sessionId: options.sessionId,
+    toolCall: {
+      toolCallId: options.requestId,
+      status: "pending",
+      title: `MCP: ${approval.clientServerName}/${approval.toolName}`,
+      kind: "other",
+      rawInput: approval.args,
+    },
+    options: [
+      { optionId: "allow-once", kind: "allow_once", name: "Allow once" },
+      { optionId: "reject-once", kind: "reject_once", name: "Reject" },
+    ],
+  }, {
+    cancellationSignal: options.signal,
+    stopWaitingOnCancel: true,
+  });
+
+  if (options.signal.aborted || !options.isActive()) return;
+  const allow = result.outcome.outcome === "selected" && result.outcome.optionId === "allow-once";
+  const revoke = allow ? options.issueApproval() : undefined;
+  try {
+    await options.respondToHub(allow);
+  } catch {
+    revoke?.();
+    throw new Error("hub rejected MCP permission response");
+  }
 }
