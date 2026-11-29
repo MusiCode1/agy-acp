@@ -282,9 +282,11 @@ export function createSharedHubAgentApp(
     if (!turn) return;
     const deadline = session.liveCancelIdleDeadline;
     if (turn.liveCancelIdle && deadline !== undefined && !turn.settled) {
-      const remaining = Math.max(0, Math.ceil(deadline - performance.now()));
       const ready = AbortSignal.any([turn.liveCancelIdle.signal, turn.abort.signal]);
-      if (!ready.aborted) {
+      while (!ready.aborted) {
+        // An early timer wakeup is not an idle update or proof of deadline expiry.
+        const remaining = Math.ceil(deadline - performance.now());
+        if (remaining <= 0) break;
         await new Promise<void>((resolve) => {
           const finish = () => {
             clearTimeout(timer);
