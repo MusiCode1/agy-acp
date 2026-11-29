@@ -92,3 +92,15 @@ it("live recovery waits for an idle snapshot without replaying its text", async 
   assert.equal(session.waitingForLiveIdle, false);
   assert.deepEqual(chunks, []);
 });
+
+it("live cancellation keeps the session gated until an idle update arrives", async () => {
+  const { session, start, update, chunks } = scenario();
+  start();
+  session.activePrompt!.settled = true;
+  session.waitingForLiveIdle = true;
+  await update(false, [planner("cancelled turn")], [1]);
+  assert.equal(session.waitingForLiveIdle, true);
+  await update(true, [planner("cancelled turn")], [1]);
+  assert.equal(session.waitingForLiveIdle, false);
+  assert.deepEqual(chunks, []);
+});

@@ -337,7 +337,8 @@ export function createSharedHubAgentApp(
           };
           session.turnInProgress = true;
           void hub.sendUserMessage({ conversationId: session.conversationId, text, turnId }).catch(() => {
-            if (session.activePrompt?.id === turnId) {
+            const active = session.activePrompt;
+            if (active?.id === turnId && !active.cancellation) {
               settle(session, RequestError.internalError({ reason: "hub_send_failed" }));
             }
           });
@@ -353,7 +354,10 @@ export function createSharedHubAgentApp(
       if (!turn || !session.turnInProgress) return;
       try {
         await cancelTurn(session);
-        if (session.activePrompt === turn) settle(session, { stopReason: "cancelled" });
+        if (session.activePrompt === turn) {
+          if (hub.mode === "live") session.waitingForLiveIdle = true;
+          settle(session, { stopReason: "cancelled" });
+        }
       } catch {
         if (session.activePrompt === turn) {
           session.turnStateUnknown = true;

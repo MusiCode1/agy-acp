@@ -52,7 +52,7 @@ export async function dispatchHubUpdate(
 
   const turn = session.activePrompt;
   const scopedUpdate = mode === "live" ? liveTurnFrame(update, session) : update;
-  if (mode === "live" && !turn) {
+  if (mode === "live" && (!turn || turn.settled)) {
     if (update.fullyIdle === true && update.status === "CASCADE_RUN_STATUS_IDLE") {
       session.waitingForLiveIdle = false;
     }
