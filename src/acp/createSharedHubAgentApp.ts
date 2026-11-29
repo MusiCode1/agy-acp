@@ -77,6 +77,7 @@ export function createSharedHubAgentApp(
       if (hub.mode === "live") {
         session.waitingForLiveIdle = true;
         session.liveCancelIdleDeadline = performance.now() + LIVE_CANCEL_IDLE_TIMEOUT_MS;
+        turn.liveCancelIdle = new AbortController();
       }
       turn.cancellation = hub.cancelCascadeTurn(session.conversationId);
     }
@@ -359,10 +360,37 @@ export function createSharedHubAgentApp(
       const session = registry.getByAcp(ctx.params.sessionId);
       if (!session) return;
       const turn = session.activePrompt;
-      if (!turn || !session.turnInProgress) return;
+      if (!turn || !session.turnInProgress || turn.cancellation) return;
       try {
         await cancelTurn(session);
-        if (session.activePrompt === turn) settle(session, { stopReason: "cancelled" });
+
+        const deadline = session.liveCancelIdleDeadline;
+        if (turn.liveCancelIdle && deadline !== undefined && !turn.settled) {
+          const remaining = Math.max(0, Math.ceil(deadline - performance.now()));
+          const ready = AbortSignal.any([turn.liveCancelIdle.signal, turn.abort.signal]);
+          if (!ready.aborted) {
+            await new Promise<void>((resolve) => {
+              const finish = () => {
+                clearTimeout(timer);
+                ready.removeEventListener("abort", finish);
+                resolve();
+              };
+              const timer = setTimeout(finish, remaining);
+              ready.addEventListener("abort", finish, { once: true });
+            });
+          }
+        }
+
+        if (session.activePrompt !== turn || turn.settled) return;
+        expireLiveCancelIdle(session);
+        if (session.turnStateUnknown) {
+          settle(session, RequestError.internalError({
+            reason: "hub_cancel_idle_timeout",
+            turnState: "unknown",
+          }));
+        } else {
+          settle(session, { stopReason: "cancelled" });
+        }
       } catch {
         if (session.activePrompt === turn) {
           session.turnStateUnknown = true;

@@ -6,6 +6,7 @@ export interface ActivePrompt {
   id: string;
   permissionRequestIds: Set<string>;
   cancellation?: Promise<void>;
+  liveCancelIdle?: AbortController;
   abort: AbortController;
   settled: boolean;
   liveActivitySeen?: boolean;

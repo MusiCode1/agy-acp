@@ -57,6 +57,7 @@ export async function dispatchHubUpdate(
     if (update.fullyIdle === true && update.status === "CASCADE_RUN_STATUS_IDLE") {
       session.waitingForLiveIdle = false;
       session.liveCancelIdleDeadline = undefined;
+      turn?.liveCancelIdle?.abort();
     }
     return;
   }

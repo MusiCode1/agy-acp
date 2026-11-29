@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { it } from "node:test";
-import type { AgentContext } from "@agentclientprotocol/sdk";
+import { client, methods, RequestError, type AgentContext } from "@agentclientprotocol/sdk";
+import { createSharedHubAgentApp } from "../acp/createSharedHubAgentApp.js";
+import type { HubBackend, HubUpdateHandler } from "../hub/types.js";
 import { dispatchHubUpdate } from "../acp/hubUpdateToAcp.js";
 import { expireLiveCancelIdle, SharedHubSessionRegistry } from "../acp/SharedHubSessionRegistry.js";
 import type { CascadeStateUpdate, CortexStep } from "../protocol/messages.js";
@@ -138,3 +140,106 @@ it("a new request can expire cancellation even without another hub update", () =
   assert.equal(session.turnStateUnknown, true);
   assert.equal(session.waitingForLiveIdle, false);
 });
+
+function signal() {
+  let resolve!: () => void;
+  const received = new Promise<void>((done) => { resolve = done; });
+  return { received, resolve };
+}
+
+for (const order of ["ack-first", "idle-first", "timeout"] as const) {
+  it(`live ACP cancellation completion: ${order}`, { timeout: 8000 }, async () => {
+    const promptSent = signal();
+    const cancelSent = signal();
+    const ack = signal();
+    let emit: HubUpdateHandler;
+    let sessionsCreated = 0;
+    let followupSent = false;
+    const idle = (id: string) => emit(id, {
+      conversationId: id, trajectoryId: id,
+      status: "CASCADE_RUN_STATUS_IDLE", fullyIdle: true,
+    }, { streamId: id });
+
+    const hub: HubBackend = {
+      mode: "live",
+      connect: async () => {},
+      reconnect: async () => {},
+      close: async () => {},
+      forceDisconnect: async () => {},
+      onUpdate: (handler) => { emit = handler; return () => {}; },
+      onDisconnect: () => () => {},
+      startCascade: async () => ({ conversationId: "conversation-" + ++sessionsCreated }),
+      subscribeUpdates: async (input) => ({ ...input, streamId: input.conversationId }),
+      cancelStream: async () => {},
+      resolveSyntheticPermission: async () => {},
+      cancelCascadeTurn: async () => { cancelSent.resolve(); await ack.received; },
+      sendUserMessage: async ({ conversationId, text }) => {
+        if (text === "to be cancelled") {
+          promptSent.resolve();
+          return;
+        }
+        if (conversationId === "conversation-1") followupSent = true;
+        emit(conversationId, {
+          conversationId, trajectoryId: conversationId,
+          status: "CASCADE_RUN_STATUS_RUNNING", fullyIdle: false,
+        }, { streamId: conversationId });
+        idle(conversationId);
+      },
+    };
+    const { app, teardown } = createSharedHubAgentApp(hub, {
+      liveWorkspaceGuard: async (cwd) => cwd,
+    });
+    try {
+      await client({ name: "live-cancel-test" }).connectWith(app, async (ctx) => {
+        await ctx.request(methods.agent.initialize, { protocolVersion: 1 });
+        const a = await ctx.request(methods.agent.session.new, { cwd: "/synthetic/a", mcpServers: [] });
+        const b = await ctx.request(methods.agent.session.new, { cwd: "/synthetic/b", mcpServers: [] });
+        const prompt = (sessionId: string, text: string) => ctx.request(methods.agent.session.prompt, {
+          sessionId, prompt: [{ type: "text", text }],
+        });
+
+        const cancelled = prompt(a.sessionId, "to be cancelled").then(
+          (response) => ({ response }),
+          (error: unknown) => ({ error })
+        );
+        await promptSent.received;
+        await ctx.notify(methods.agent.session.cancel, { sessionId: a.sessionId });
+        await cancelSent.received;
+        if (order === "idle-first") idle("conversation-1");
+        else ack.resolve();
+
+        assert.equal((await prompt(b.sessionId, "B continues")).stopReason, "end_turn");
+        await assert.rejects(prompt(a.sessionId, "too soon"), (error: unknown) => {
+          assert.ok(error instanceof RequestError);
+          assert.deepEqual(error.data, { reason: "prompt_in_progress", sessionId: a.sessionId });
+          return true;
+        });
+        assert.equal(followupSent, false);
+
+        if (order === "timeout") {
+          const result = await cancelled;
+          assert.ok("error" in result && result.error instanceof RequestError);
+          assert.deepEqual(result.error.data, { reason: "hub_cancel_idle_timeout", turnState: "unknown" });
+          idle("conversation-1");
+          await assert.rejects(prompt(a.sessionId, "idle too late"), (error: unknown) => {
+            assert.ok(error instanceof RequestError);
+            assert.deepEqual(error.data, { reason: "hub_turn_state_unknown" });
+            return true;
+          });
+          assert.equal(followupSent, false);
+        } else {
+          if (order === "idle-first") ack.resolve();
+          else idle("conversation-1");
+          const result = await cancelled;
+          assert.ok("response" in result);
+          assert.equal(result.response.stopReason, "cancelled");
+          assert.equal((await prompt(a.sessionId, "safe next turn")).stopReason, "end_turn");
+          assert.equal(followupSent, true);
+        }
+      });
+    } finally {
+      ack.resolve();
+      await teardown();
+    }
+  });
+}
