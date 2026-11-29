@@ -58,7 +58,7 @@ function approvedArguments(
   return isDeepStrictEqual(args, envelope.data.Arguments) ? args : undefined;
 }
 
-const permissionStep = z.object({
+const permissionTarget = z.object({
   requestedInteraction: z.object({
     permission: z.object({
       resource: z.object({
@@ -67,6 +67,9 @@ const permissionStep = z.object({
       }),
     }),
   }),
+});
+
+const permissionStep = permissionTarget.extend({
   metadata: z.object({
     toolCall: z.object({ argumentsJson: z.string() }),
     sourceTrajectoryStepInfo: z.object({
@@ -86,6 +89,19 @@ export interface LiveMcpApproval {
   clientServerName: string;
   toolName: string;
   args: JsonObject;
+}
+
+export function snapshotMatchesLiveMcpApproval(snapshot: unknown, approval: LiveMcpApproval): boolean {
+  const response = snapshot as {
+    trajectory?: { cascadeId?: unknown; trajectoryId?: unknown; steps?: unknown };
+  } | null;
+  const trajectory = response?.trajectory;
+  if (trajectory?.cascadeId !== approval.conversationId ||
+      trajectory.trajectoryId !== approval.trajectoryId ||
+      !Array.isArray(trajectory.steps)) return false;
+  const step = permissionTarget.safeParse(trajectory.steps[approval.stepIndex]);
+  return step.success && step.data.requestedInteraction.permission.resource.target ===
+    `${approval.providerServerName}/${approval.toolName}`;
 }
 
 /** Parse only new approval steps with an explicit index and a server owned by the active turn. */

@@ -13,7 +13,7 @@ import { dispatchHubUpdate } from "./hubUpdateToAcp.js";
 import type { LiveMcpHttpBroker } from "../hub/LiveMcpHttpBroker.js";
 import { LiveMcpProjectCleanupQueue } from "../hub/LiveMcpProject.js";
 import { LiveMcpWorkspaceSession } from "../hub/LiveMcpWorkspaceSession.js";
-import { readLiveMcpApprovals, requestLiveMcpApproval } from "./liveMcpApproval.js";
+import { readLiveMcpApprovals, requestLiveMcpApproval, snapshotMatchesLiveMcpApproval } from "./liveMcpApproval.js";
 import type { CascadeStateUpdate } from "../protocol/messages.js";
 
 const VERIFIED_PROTOCOL = 1;
@@ -176,13 +176,10 @@ export function createSharedHubAgentApp(
 
     turn.activeMcpPermissions = (turn.activeMcpPermissions ?? 0) + candidates.length;
     try {
-      const result = await hub.getCascadeTrajectory(session.conversationId) as {
-        trajectory?: { cascadeId?: string; trajectoryId?: string };
-      };
+      const result = await hub.getCascadeTrajectory(session.conversationId);
       if (!isActive()) return;
-      if (result.trajectory?.cascadeId !== session.conversationId ||
-          result.trajectory.trajectoryId !== update.trajectoryId) {
-        throw new Error("could not verify the MCP permission trajectory");
+      if (!candidates.every((approval) => snapshotMatchesLiveMcpApproval(result, approval))) {
+        throw new Error("could not verify the MCP permission step");
       }
       await Promise.all(candidates.map((approval) => requestLiveMcpApproval(ctx, approval, {
         sessionId: session.acpSessionId,

@@ -96,7 +96,7 @@ export class LiveMcpWorkspaceSession {
     this.#activeTurn = { id: turnId, paths };
     try {
       for (const server of this.#servers) {
-        const alias = `agy_${crypto.randomUUID().replaceAll("-", "")}`;
+        const alias = `agy_${crypto.randomBytes(8).toString("hex")}`;
         const route = this.broker.registerTurnRoute({
           sessionId: this.sessionId,
           turnId,

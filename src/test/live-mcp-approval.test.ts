@@ -1,7 +1,11 @@
 import type { AgentContext } from "@agentclientprotocol/sdk";
 import assert from "node:assert/strict";
 import { it } from "node:test";
-import { readLiveMcpApprovals, requestLiveMcpApproval } from "../acp/liveMcpApproval.js";
+import {
+  readLiveMcpApprovals,
+  requestLiveMcpApproval,
+  snapshotMatchesLiveMcpApproval,
+} from "../acp/liveMcpApproval.js";
 import type { CascadeStateUpdate, CortexStep } from "../protocol/messages.js";
 
 const context = {
@@ -81,6 +85,17 @@ it("rejects ambiguous duplicate keys, including escaped and nested keys", () => 
     argumentsJson: JSON.stringify({ ...names, Arguments: { n: 8 } }),
     otherArgs: { ...names, Arguments: '{"n":7,"n":8}' },
   }), context), []);
+});
+
+it("verifies the approval target at its precise index in the provider snapshot", () => {
+  const frame = snapshot();
+  const approval = readLiveMcpApprovals(frame, context)[0]!;
+  const steps = [ ...Array(10).fill(null), frame.mainTrajectoryUpdate!.stepsUpdate!.steps![0] ];
+  const trajectory = { cascadeId: context.conversationId, trajectoryId: context.trajectoryId, steps };
+  assert.equal(snapshotMatchesLiveMcpApproval({ trajectory }, approval), true);
+  assert.equal(snapshotMatchesLiveMcpApproval({ trajectory: { ...trajectory, steps: steps.slice(1) } }, approval), false);
+  assert.equal(snapshotMatchesLiveMcpApproval({ trajectory }, { ...approval, toolName: "other_tool" }), false);
+  assert.equal(snapshotMatchesLiveMcpApproval({ trajectory }, { ...approval, trajectoryId: "old" }), false);
 });
 
 it("drops previous or foreign steps, previous server names and inconsistent arguments", () => {
