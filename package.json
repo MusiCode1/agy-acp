@@ -9,6 +9,9 @@
   },
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
+  "bin": {
+    "agy-acp-shared-hub": "./dist/cli/stdio-acp-server.js"
+  },
   "exports": {
     ".": {
       "types": "./dist/index.d.ts",
@@ -24,6 +27,8 @@
   "scripts": {
     "build": "tsc -p tsconfig.json",
     "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "npm run build && node --test dist/test/*.test.js",
+    "verify": "bun install --frozen-lockfile && npm run build && npm run typecheck && npm run test",
     "clean": "rm -rf dist"
   },
   "keywords": [
@@ -37,6 +42,12 @@
   ],
   "devDependencies": {
     "@types/node": "^22.0.0",
+    "@types/ws": "^8.18.2",
     "typescript": "^5.6.0"
+  },
+  "dependencies": {
+    "@agentclientprotocol/sdk": "2.12.0",
+    "ws": "^8.18.0",
+    "zod": "^4.0.0"
   }
 }

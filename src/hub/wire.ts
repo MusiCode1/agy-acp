@@ -1,0 +1,48 @@
+export const SYNTHETIC_HUB_PROTOCOL = "agy-acp-fixture-v1";
+
+/** Measured hub WebSocket framing (plan agent-runtime-shared-processes §תצפית). */
+
+export const HUB_SERVICE = "exa.language_server_pb.LanguageServerService";
+
+export type HubWireStart = {
+  type: "start";
+  streamId: string;
+  procedure: string;
+  stream?: boolean;
+  headers?: Record<string, string>;
+  payload: unknown;
+};
+
+export type HubWireData = {
+  type: "data";
+  streamId: string;
+  payload: unknown;
+};
+
+export type HubWireEnd = {
+  type: "end";
+  streamId: string;
+  /** Optional terminal metadata (synthetic fixture). */
+  status?: number;
+};
+
+export type HubWireCancel = {
+  type: "cancel";
+  streamId: string;
+};
+
+export type HubWireInbound = HubWireData | HubWireEnd;
+
+export type HubWireOutbound = HubWireStart | HubWireCancel;
+
+export function parseHubWireMessage(raw: string): HubWireInbound | HubWireStart | HubWireCancel | null {
+  try {
+    const msg = JSON.parse(raw) as { type?: string };
+    if (msg.type === "data" || msg.type === "end" || msg.type === "start" || msg.type === "cancel") {
+      return msg as HubWireInbound | HubWireStart | HubWireCancel;
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}

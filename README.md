@@ -7,17 +7,17 @@ It exposes an `AgySession` that drives `agy` and maps its native
 contract** (`ProviderEvent`, `ProviderCapabilities`, `Usage`, …) — the same
 canonical shape used to normalize other coding agents (Claude Code, Codex, …).
 
-> **What this is:** a `ProviderSession` implementation + a spawn/HTTP transport
-> for `agy`.
-> **What this is *not* (yet):** a stdio Agent-Client-Protocol *server* binary. It
-> speaks the canonical in-process contract, not ACP-over-stdio. A thin ACP
-> front-end can be layered on top of `AgySession`.
+The package also includes an experimental ACP v1 stdio command for a synthetic
+shared hub. Antigravity provides its own ACP v1 server through `agy acp`. The
+official server uses `--process-per-session` for HTTP MCP servers supplied by
+the ACP client.
 
-## How it works
+## How the library adapter works
 
-`agy` does **not** speak ACP. When launched with `--log-file`, it starts an HTTPS
-server on a random port (self-signed cert) and speaks Connect-RPC to
-`/exa.language_server_pb.LanguageServerService`. This adapter:
+When launched with `--log-file`, `agy` starts an HTTPS server on a random port
+and speaks Connect-RPC to `/exa.language_server_pb.LanguageServerService`.
+The library adapter uses that transport:
+
 
 ```
 AgySession                     ← canonical ProviderSession (owns cascadeId + turn state)
@@ -84,11 +84,44 @@ depends on these types at compile time only (all `import type`), with **zero
 runtime dependency**. The upstream source of truth for the contract lives in the
 `provider-abstraction` project.
 
+## Experimental shared hub (ACP over WebSocket fixture)
+
+The experimental ACP agent serves multiple sessions over one WebSocket
+connection to a local synthetic hub. The fixture negotiates the
+`agy-acp-fixture-v1` WebSocket subprotocol. The command is disabled for live
+`agy --hub` pending an independent check of session isolation and permissions.
+
+```bash
+npm run build
+node dist/cli/stdio-acp-server.js \
+  --synthetic-hub \
+  --hub-ws-url=ws://127.0.0.1:<fixture-port>/connect-websocket
+```
+
+Requirements:
+
+- `--synthetic-hub` (or `AGY_ACP_SYNTHETIC_HUB=1`) — without this flag the server **does not** connect to any hub.
+- `--hub-ws-url=...` or `--hub-port=<port>` on loopback — implicit synthetic mode from `--hub-port` alone is **not** supported.
+- Live shared hub remains blocked even with `--experimental-shared-hub` until independent verification.
+
+Bin name: `agy-acp-shared-hub` (same entry as above).
+
+### Verify (Node 22)
+
+```bash
+node --version
+npm run verify
+```
+
+ACP coverage in harness: two sessions on one WS client, spawn stdio acceptance, disconnect mid-turn + resubscribe, synthetic `session/request_permission`, close/idempotency, unsupported content rejection.
+
 ## Status
 
-MVP capabilities: streaming text, usage, cancel, clean process teardown.
-Not yet implemented (see `AGY_CAPABILITIES`): permissions, resume, list/delete,
-images, tools, MCP, `setConfigOption`.
+**Library adapter** (`AgySession` / HTTP per-process): MVP capabilities — streaming text, usage, cancel, clean process teardown.
+
+**Shared hub adapter**: harness-only; live MCP/enforcement unverified.
+
+See `AGY_CAPABILITIES` for the library adapter’s capabilities.
 
 ## License
 
