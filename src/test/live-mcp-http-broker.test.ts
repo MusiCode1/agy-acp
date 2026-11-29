@@ -413,7 +413,7 @@ describe("LiveMcpHttpBroker", () => {
     assert.match(redirect.body, /upstream_redirect/);
   });
 
-  it("strips the exact broker URL echoed during discovery and initialization", async () => {
+  it("drops unsupported handshake capabilities without allowing a target override", async () => {
     const route = broker.registerTurnRoute({
       upstreamUrl: upstream.url,
       upstreamHeaders: {},
@@ -426,21 +426,22 @@ describe("LiveMcpHttpBroker", () => {
     const wrongRoute = await postMcp(route.localUrl, "initialize", { url: otherUrl }, 1);
     assert.equal(wrongRoute.status, 403);
     const nestedOverride = await postMcp(route.localUrl, "server/discover", {
-      url: route.localUrl,
       data: { serverUrl: otherUrl },
     }, 2);
     assert.equal(nestedOverride.status, 403);
     assert.equal(upstream.calls.length, before);
 
-    const discovery = await postMcp(route.localUrl, "server/discover", { url: route.localUrl }, 1);
+    const discovery = await postMcp(route.localUrl, "server/discover", {
+      _meta: { "io.example/extension": { elicitation: { url: {} } } },
+    }, 1);
     assert.equal(discovery.status, 200);
     const init = await postMcp(route.localUrl, "initialize", {
-      url: route.localUrl,
       protocolVersion: "2024-11-05",
+      capabilities: { elicitation: { url: {} } },
     }, 2);
     assert.equal(init.status, 200);
     assert.deepEqual(upstream.calls.slice(before).map(({ body }) => JSON.parse(body).params), [
-      {}, { protocolVersion: "2024-11-05" },
+      {}, { protocolVersion: "2024-11-05", capabilities: {} },
     ]);
     const noSession = await postMcp(route.localUrl, "tools/list", {}, 3);
     assert.equal(noSession.status, 403);

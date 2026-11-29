@@ -435,14 +435,13 @@ export class LiveMcpHttpBroker {
       this.#assertRouteUsable(state);
 
       const request = parseJsonRpc(body);
-      const echoesLocalUrl =
-        request.kind === "request" &&
-        (request.method === "server/discover" || request.method === "initialize") &&
-        request.params?.url === state.route.localUrl;
-      if (echoesLocalUrl && request.params) {
-        // agy echoes the addressed broker URL during discovery. It is local routing
-        // metadata and must never be forwarded to the fixed upstream.
-        delete request.params.url;
+      if (request.kind === "request" && request.params) {
+        // This POST-only broker supports neither elicitation nor discovery extensions.
+        // Do not advertise these upstream or relay provider-specific discovery metadata.
+        if (request.method === "server/discover") delete request.params._meta;
+        if (request.method === "initialize" && isPlainObject(request.params.capabilities)) {
+          delete request.params.capabilities.elicitation;
+        }
       }
       const overrides = collectForbiddenOverrides(request.params);
       if (overrides.length > 0) {
@@ -470,7 +469,7 @@ export class LiveMcpHttpBroker {
           "notification method not allowed on broker route"
         );
       }
-      this.#validateHubSessionHeader(req, state, request, echoesLocalUrl);
+      this.#validateHubSessionHeader(req, state, request);
       if (request.kind === "request") {
         if (state.seenRequestIds.has(request.id)) {
           throw new LiveMcpBrokerError("duplicate_request_id", "duplicate JSON-RPC id in transport");
@@ -609,13 +608,12 @@ export class LiveMcpHttpBroker {
   #validateHubSessionHeader(
     req: IncomingMessage,
     state: RouteState,
-    request: ParsedInbound,
-    echoesLocalUrl: boolean
+    request: ParsedInbound
   ): void {
     const incoming = headerValue(req, "mcp-session-id");
-    if (request.method === "initialize" || (request.method === "server/discover" && echoesLocalUrl)) {
+    if (request.kind === "request" && (request.method === "initialize" || request.method === "server/discover")) {
       if (incoming && incoming !== state.localMcpSessionId) {
-        throw new LiveMcpBrokerError("invalid_jsonrpc", "mcp-session-id mismatch on initialize");
+        throw new LiveMcpBrokerError("invalid_jsonrpc", "mcp-session-id mismatch during discovery or initialization");
       }
       return;
     }
