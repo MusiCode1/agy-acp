@@ -23,6 +23,7 @@ import type {
 } from "./types.js";
 
 const DEFAULT_UNARY_TIMEOUT_MS = 30_000;
+const TURN_CANCEL_TIMEOUT_MS = 2_000;
 
 type PendingUnary = {
   procedure: string;
@@ -245,9 +246,12 @@ export class SharedHubWebSocketClient {
       throw new Error("CancelCascadeInvocation over hub WebSocket is unverified for live hub");
     }
     const streamId = crypto.randomUUID();
-    await this.#unaryRpc(`${HUB_SERVICE}/CancelCascadeInvocation`, streamId, {
-      cascadeId: conversationId,
-    });
+    await this.#unaryRpc(
+      `${HUB_SERVICE}/CancelCascadeInvocation`,
+      streamId,
+      { cascadeId: conversationId },
+      Math.min(this.#unaryTimeoutMs, TURN_CANCEL_TIMEOUT_MS)
+    );
   }
 
   /** @internal regression harness — inject wire JSON as if from socket */
@@ -255,12 +259,17 @@ export class SharedHubWebSocketClient {
     this.#onMessage(raw);
   }
 
-  #unaryRpc(procedure: string, streamId: string, payload: unknown): Promise<unknown> {
+  #unaryRpc(
+    procedure: string,
+    streamId: string,
+    payload: unknown,
+    timeoutMs = this.#unaryTimeoutMs
+  ): Promise<unknown> {
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
         this.#pendingUnary.delete(streamId);
-        reject(new Error(`${procedure} timed out after ${this.#unaryTimeoutMs}ms`));
-      }, this.#unaryTimeoutMs);
+        reject(new Error(`${procedure} timed out after ${timeoutMs}ms`));
+      }, timeoutMs);
 
       this.#pendingUnary.set(streamId, {
         procedure,

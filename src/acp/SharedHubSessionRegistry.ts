@@ -5,6 +5,7 @@ import type { PromptResponse } from "@agentclientprotocol/sdk";
 export interface ActivePrompt {
   id: string;
   permissionRequestIds: Set<string>;
+  cancellation?: Promise<void>;
   abort: AbortController;
   settled: boolean;
   resolve: (response: PromptResponse) => void;
@@ -22,6 +23,7 @@ export interface SharedHubSessionRecord {
   activePrompt?: ActivePrompt;
   acpCtx?: AgentContext;
   turnInProgress?: boolean;
+  turnStateUnknown?: boolean;
 }
 
 export class SharedHubSessionRegistry {

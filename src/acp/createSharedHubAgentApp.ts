@@ -39,7 +39,10 @@ function hubConnected(hub: HubBackend): boolean {
   return true;
 }
 
-export function createSharedHubAgentApp(hub: HubBackend) {
+export function createSharedHubAgentApp(
+  hub: HubBackend,
+  { permissionTimeoutMs = PERMISSION_TIMEOUT_MS } = {}
+) {
   const registry = new SharedHubSessionRegistry();
   let hubReady = false;
   let connectionCtx: AgentContext | undefined;
@@ -60,6 +63,13 @@ export function createSharedHubAgentApp(hub: HubBackend) {
     else turn.resolve(result);
   }
 
+  function cancelTurn(session: SharedHubSessionRecord): Promise<void> {
+    const turn = session.activePrompt;
+    if (!turn) return hub.cancelCascadeTurn(session.conversationId);
+    turn.cancellation ??= hub.cancelCascadeTurn(session.conversationId);
+    return turn.cancellation;
+  }
+
   async function handlePermission(
     session: SharedHubSessionRecord,
     ctx: AgentContext,
@@ -72,25 +82,41 @@ export function createSharedHubAgentApp(hub: HubBackend) {
       turn.permissionRequestIds.has(request.requestId)
     ) return;
     turn.permissionRequestIds.add(request.requestId);
-    const result = await ctx.request(methods.client.session.requestPermission, {
-      sessionId: session.acpSessionId,
-      toolCall: {
-        toolCallId: request.requestId,
-        status: "pending",
-        title: "Synthetic hub permission",
-        kind: "other",
-      },
-      options: [
-        { optionId: "allow-once", kind: "allow_once", name: "Allow once" },
-        { optionId: "reject-once", kind: "reject_once", name: "Reject" },
-      ],
-    }, {
-      cancellationSignal: AbortSignal.any([turn.abort.signal, AbortSignal.timeout(PERMISSION_TIMEOUT_MS)]),
-      stopWaitingOnCancel: true,
-    });
-    if (session.activePrompt !== turn || turn.settled) return;
-    const allowed = result.outcome.outcome === "selected" && result.outcome.optionId === "allow-once";
-    await hub.resolveSyntheticPermission(session.conversationId, request, allowed);
+    const deadline = AbortSignal.timeout(permissionTimeoutMs);
+    try {
+      const result = await ctx.request(methods.client.session.requestPermission, {
+        sessionId: session.acpSessionId,
+        toolCall: {
+          toolCallId: request.requestId,
+          status: "pending",
+          title: "Synthetic hub permission",
+          kind: "other",
+        },
+        options: [
+          { optionId: "allow-once", kind: "allow_once", name: "Allow once" },
+          { optionId: "reject-once", kind: "reject_once", name: "Reject" },
+        ],
+      }, {
+        cancellationSignal: AbortSignal.any([turn.abort.signal, deadline]),
+        stopWaitingOnCancel: true,
+      });
+      if (session.activePrompt !== turn || turn.settled || turn.cancellation) return;
+      const allowed = result.outcome.outcome === "selected" && result.outcome.optionId === "allow-once";
+      await hub.resolveSyntheticPermission(session.conversationId, request, allowed);
+    } catch {
+      if (session.activePrompt !== turn || turn.settled || turn.cancellation) return;
+      const reason = deadline.aborted ? "permission_timeout" : "permission_failed";
+      let turnState = "cancelled";
+      try {
+        await cancelTurn(session);
+      } catch {
+        turnState = "unknown";
+        session.turnStateUnknown = true;
+      }
+      if (session.activePrompt === turn) {
+        settle(session, RequestError.internalError({ reason, turnState }));
+      }
+    }
   }
 
   const failActivePrompts = (err: Error) => {
@@ -160,7 +186,7 @@ export function createSharedHubAgentApp(hub: HubBackend) {
       const sessions = registry.allOpen();
       const cancels = sessions
         .filter((session) => session.turnInProgress)
-        .map((session) => hub.cancelCascadeTurn(session.conversationId));
+        .map((session) => cancelTurn(session));
       failActivePrompts(RequestError.requestCancelled(undefined, "ACP connection closed"));
       await Promise.allSettled(cancels);
       await Promise.allSettled(sessions.flatMap((session) => {
@@ -270,6 +296,9 @@ export function createSharedHubAgentApp(hub: HubBackend) {
         throw RequestError.internalError({ reason: "subscription_missing" });
       }
 
+      if (session.turnStateUnknown) {
+        throw RequestError.internalError({ reason: "hub_turn_state_unknown" });
+      }
       session.acpCtx = ctx.client;
       const turnId = crypto.randomUUID();
       try {
@@ -299,11 +328,12 @@ export function createSharedHubAgentApp(hub: HubBackend) {
       const turn = session.activePrompt;
       if (!turn || !session.turnInProgress) return;
       try {
-        await hub.cancelCascadeTurn(session.conversationId);
+        await cancelTurn(session);
         if (session.activePrompt === turn) settle(session, { stopReason: "cancelled" });
       } catch {
         if (session.activePrompt === turn) {
-          settle(session, RequestError.internalError({ reason: "hub_cancel_failed" }));
+          session.turnStateUnknown = true;
+          settle(session, RequestError.internalError({ reason: "hub_cancel_failed", turnState: "unknown" }));
         }
       }
     })
@@ -315,10 +345,10 @@ export function createSharedHubAgentApp(hub: HubBackend) {
       registry.close(ctx.params.sessionId);
 
       try {
-        if (existing.turnInProgress) await hub.cancelCascadeTurn(existing.conversationId);
+        if (existing.turnInProgress || existing.turnStateUnknown) await cancelTurn(existing);
         settle(existing, { stopReason: "cancelled" });
       } catch {
-        const error = RequestError.internalError({ reason: "hub_cancel_failed" });
+        const error = RequestError.internalError({ reason: "hub_cancel_failed", turnState: "unknown" });
         settle(existing, error);
         throw error;
       } finally {

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it, before, after } from "node:test";
-import { client, methods } from "@agentclientprotocol/sdk";
+import { client, methods, RequestError } from "@agentclientprotocol/sdk";
 import { SyntheticHubFixtureServer } from "../hub/fixture/SyntheticHubFixtureServer.js";
 import { WebSocketHubBackend } from "../hub/WebSocketHubBackend.js";
 import { createSharedHubAgentApp } from "../acp/createSharedHubAgentApp.js";
@@ -54,4 +54,47 @@ describe("ACP synthetic permission", () => {
 
     await teardown();
   });
+  it("cancels the hub turn when the ACP permission request expires", async () => {
+    const hub = new WebSocketHubBackend({ url: hubUrl, mode: "synthetic" });
+    const { app, teardown } = createSharedHubAgentApp(hub, { permissionTimeoutMs: 50 });
+    const clientApp = client({ name: "permission-timeout" });
+    clientApp.onRequest(methods.client.session.requestPermission, (ctx) =>
+      new Promise((resolve) => {
+        ctx.signal.addEventListener("abort", () => {
+          resolve({ outcome: { outcome: "cancelled" } });
+        }, { once: true });
+      })
+    );
+
+    try {
+      await clientApp.connectWith(app, async (ctx) => {
+        await ctx.request(methods.agent.initialize, { protocolVersion: 1 });
+        const session = await ctx.request(methods.agent.session.new, {
+          cwd: "/tmp/permission-timeout",
+          mcpServers: [],
+        });
+        fixture.requestPermissionForNextTurn();
+        await assert.rejects(
+          () => ctx.request(methods.agent.session.prompt, {
+            sessionId: session.sessionId,
+            prompt: [{ type: "text", text: "permission needed" }],
+          }),
+          (error: unknown) => {
+            assert.ok(error instanceof RequestError);
+            assert.equal(error.code, -32603);
+            assert.deepEqual(error.data, { reason: "permission_timeout", turnState: "cancelled" });
+            return true;
+          }
+        );
+        const next = await ctx.request(methods.agent.session.prompt, {
+          sessionId: session.sessionId,
+          prompt: [{ type: "text", text: "next turn" }],
+        });
+        assert.equal(next.stopReason, "end_turn");
+      });
+    } finally {
+      await teardown();
+    }
+  });
+
 });
