@@ -12,10 +12,11 @@ function liveTurnFrame(
 ): CascadeStateUpdate {
   const page = update.mainTrajectoryUpdate?.stepsUpdate;
   if (!page || !Array.isArray(page.steps)) return update;
+  const pageSteps = page.steps;
 
   const indexFor = (offset: number) =>
-    page.indices?.[offset] ?? Math.max(0, (page.totalLength ?? page.steps.length) - page.steps.length) + offset;
-  const indexed = page.steps.map((step, offset) => ({ step, index: indexFor(offset) }));
+    page.indices?.[offset] ?? Math.max(0, (page.totalLength ?? pageSteps.length) - pageSteps.length) + offset;
+  const indexed = pageSteps.map((step, offset) => ({ step, index: indexFor(offset) }));
   const count = indexed.reduce((max, { index }) => Math.max(max, index + 1), page.totalLength || 0);
   session.liveStepCount = Math.max(session.liveStepCount ?? 0, count);
 

@@ -66,7 +66,7 @@ export interface CascadeStateUpdate {
   mainTrajectoryUpdate?: {
     stepsUpdate?: {
       indices: number[];
-      steps: CortexStep[];
+      steps?: CortexStep[];
       totalLength: number;
       pageBounds: Record<string, number>;
     };

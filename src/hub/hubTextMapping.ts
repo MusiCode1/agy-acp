@@ -18,7 +18,7 @@ export function extractAssistantTextDeltas(
     if (!response || response.modifiedResponse !== undefined || typeof response.response !== "string") return safeStep;
     return { ...safeStep, plannerResponse: { ...response, modifiedResponse: response.response } };
   };
-  const frame = stepsUpdate
+  const frame = Array.isArray(stepsUpdate?.steps)
     ? { ...update, mainTrajectoryUpdate: { ...update.mainTrajectoryUpdate,
         stepsUpdate: { ...stepsUpdate, steps: stepsUpdate.steps.map(normalizeStep) } } }
     : update;

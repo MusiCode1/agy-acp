@@ -42,14 +42,15 @@ function scenario() {
   async function update(
     fullyIdle: boolean,
     steps: CortexStep[] = [],
-    indices: number[] = []
+    indices: number[] = [],
+    stepsUpdate?: NonNullable<CascadeStateUpdate["mainTrajectoryUpdate"]>["stepsUpdate"]
   ) {
     const frame: CascadeStateUpdate = {
       conversationId: "conversation",
       trajectoryId: "trajectory",
       fullyIdle,
       status: fullyIdle ? "CASCADE_RUN_STATUS_IDLE" : "CASCADE_RUN_STATUS_RUNNING",
-      ...(steps.length ? {
+      ...(stepsUpdate ? { mainTrajectoryUpdate: { stepsUpdate } } : steps.length ? {
         mainTrajectoryUpdate: { stepsUpdate: {
           steps, indices, totalLength: Math.max(...indices) + 1, pageBounds: {},
         } },
@@ -83,6 +84,17 @@ it("live snapshots omit historical errors and text without message ids", async (
   assert.deepEqual(outcomes, ["end_turn"]);
   assert.deepEqual(chunks, ["new"]);
   assert.equal(session.liveStepCount, 4);
+});
+
+it("live metadata-only step updates do not reject or truncate a prompt", async () => {
+  const { chunks, outcomes, start, update } = scenario();
+  start();
+  await update(true, [], [], { indices: [], totalLength: 0, pageBounds: {} });
+  assert.deepEqual(outcomes, []);
+  await update(false, [planner("result")], [1]);
+  await update(true, [], [], { indices: [], totalLength: 2, pageBounds: {} });
+  assert.deepEqual(chunks, ["result"]);
+  assert.deepEqual(outcomes, ["end_turn"]);
 });
 
 it("live recovery waits for an idle snapshot without replaying its text", async () => {
