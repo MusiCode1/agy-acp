@@ -1,3 +1,4 @@
+import type { LiveMcpWorkspaceSession } from "../hub/LiveMcpWorkspaceSession.js";
 import crypto from "node:crypto";
 import type { AgentContext } from "@agentclientprotocol/sdk";
 import type { PromptResponse } from "@agentclientprotocol/sdk";
@@ -7,6 +8,10 @@ export interface ActivePrompt {
   permissionRequestIds: Set<string>;
   cancellation?: Promise<void>;
   liveCancelIdle?: AbortController;
+  sent?: boolean;
+  mcpServers?: ReadonlyMap<string, string>;
+  activeMcpPermissions?: number;
+  preparation?: Promise<void>;
   abort: AbortController;
   settled: boolean;
   liveActivitySeen?: boolean;
@@ -20,6 +25,7 @@ export interface SharedHubSessionRecord {
   conversationId: string;
   cwd: string;
   mcpTag: string;
+  liveMcp?: LiveMcpWorkspaceSession;
   closed: boolean;
   streamId?: string;
   subscriberId: string;

@@ -113,6 +113,21 @@ describe("live hub wire contract (synthetic, no secrets)", () => {
     assert.equal(url, "ws://127.0.0.1:59997/connect-websocket");
   });
 
+  it("accepts only an explicit live MCP probe with a separate loopback hub", () => {
+    const cfg = parseSharedHubArgv(["--live-mcp-probe", "--hub-port=59997"]);
+    assert.equal(cfg.hubMode, "live");
+    assert.equal(cfg.liveTextProbe, false);
+    assert.equal(cfg.liveMcpProbe, true);
+    assertHubModeAllowed(cfg);
+    assert.equal(resolveLiveHubWsUrl(cfg), "ws://127.0.0.1:59997/connect-websocket");
+    assert.throws(() => assertHubModeAllowed(parseSharedHubArgv([
+      "--live-mcp-probe", "--live-text-probe",
+    ])), /one live probe mode/);
+    assert.throws(() => assertHubModeAllowed(parseSharedHubArgv([
+      "--live-mcp-probe", "--synthetic-hub",
+    ])), /cannot be combined/);
+  });
+
   it("rejects programmatic live without text-probe flag", () => {
     assert.throws(
       () =>

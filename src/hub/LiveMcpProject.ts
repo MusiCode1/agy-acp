@@ -47,6 +47,7 @@ export interface LiveMcpOwnedProjectState {
 
 export interface LiveMcpPendingDetachRecord {
   projectId: string;
+  conversationId?: string;
   configRootPath: string;
   workspaceUri: string;
 }
@@ -447,9 +448,13 @@ export class LiveMcpProjectCleanupQueue {
     return [...this.#pending.values()];
   }
 
-  async retryDetachedRoots(hub: HubProjectRpcClient): Promise<void> {
+  async retryDetachedRoots(
+    hub: HubProjectRpcClient,
+    canRetry: (record: LiveMcpPendingDetachRecord) => Promise<boolean> = async () => true
+  ): Promise<void> {
     for (const record of this.#pending.values()) {
       try {
+        if (!(await canRetry(record))) continue;
         const existing = await hub.readProject(record.projectId);
         const project = existing.project;
         if (!project || project.id !== record.projectId) {

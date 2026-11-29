@@ -90,7 +90,8 @@ export async function dispatchHubUpdate(
 
   if (
     update.fullyIdle && turn && session.activePrompt === turn && !turn.settled &&
-    !turn.cancellation && (mode === "synthetic" || (turn.liveActivitySeen && chunks.length === 0))
+    !turn.cancellation && !turn.activeMcpPermissions &&
+    (mode === "synthetic" || (turn.liveActivitySeen && chunks.length === 0))
   ) {
     turn.settled = true;
     turn.abort.abort();

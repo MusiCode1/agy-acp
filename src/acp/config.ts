@@ -12,6 +12,7 @@ export interface SharedHubServerConfig {
   syntheticExplicit: boolean;
   /** Operator opt-in for loopback live text probe only (not general live sharing). */
   liveTextProbe: boolean;
+  liveMcpProbe: boolean;
   hubPort?: number;
   hubHost?: string;
   hubWsUrl?: string;
@@ -35,6 +36,8 @@ export function parseSharedHubArgv(argv: string[]): SharedHubServerConfig {
   const liveTextProbe =
     argv.includes("--live-text-probe") || envFlag("AGY_ACP_LIVE_TEXT_PROBE");
 
+  const liveMcpProbe = argv.includes("--live-mcp-probe");
+
   let hubPort: number | undefined;
   const portArg = argv.find((a) => a.startsWith("--hub-port="));
   if (portArg) {
@@ -51,13 +54,14 @@ export function parseSharedHubArgv(argv: string[]): SharedHubServerConfig {
     experimentalSharedHub && syntheticExplicit === false && hubPort !== undefined;
 
   const hubMode: SharedHubMode =
-    liveTextProbe || requestedLive ? "live" : "synthetic";
+    liveTextProbe || liveMcpProbe || requestedLive ? "live" : "synthetic";
 
   return {
     hubMode,
     experimentalSharedHub,
     syntheticExplicit,
     liveTextProbe,
+    liveMcpProbe,
     hubPort,
     hubHost,
     hubWsUrl,
@@ -65,13 +69,16 @@ export function parseSharedHubArgv(argv: string[]): SharedHubServerConfig {
 }
 
 export function assertHubModeAllowed(config: SharedHubServerConfig): void {
-  if (config.hubMode === "live" && !config.liveTextProbe) {
+  if (config.hubMode === "live" && !config.liveTextProbe && !config.liveMcpProbe) {
     throw new Error(
       "live shared hub remains blocked until independent runtime verification; " +
         "use --live-text-probe with operator-supplied env for loopback text probe only"
     );
   }
-  if (config.liveTextProbe) {
+  if (config.liveTextProbe && config.liveMcpProbe) {
+    throw new Error("select one live probe mode");
+  }
+  if (config.liveTextProbe || config.liveMcpProbe) {
     if (config.syntheticExplicit) {
       throw new Error("live text probe cannot be combined with --synthetic-hub");
     }
@@ -103,8 +110,8 @@ export function resolveSyntheticHubWsUrl(config: SharedHubServerConfig): string 
 
 /** Resolves operator-owned live hub URL (loopback only). */
 export function resolveLiveHubWsUrl(config: SharedHubServerConfig): string {
-  if (!config.liveTextProbe) {
-    throw new Error("resolveLiveHubWsUrl requires live text probe mode");
+  if (!config.liveTextProbe && !config.liveMcpProbe) {
+    throw new Error("resolveLiveHubWsUrl requires explicit live probe mode");
   }
   if (config.hubWsUrl && config.hubWsUrl.length > 0) {
     return assertLoopbackHubUrl(config.hubWsUrl);
@@ -157,4 +164,19 @@ export async function createLiveWorkspaceGuard(): Promise<(cwd: string) => Promi
     }
     return canonicalCwd;
   };
+}
+
+
+export async function resolveLiveMcpConfigRoot(): Promise<string> {
+  const root = process.env.AGY_ACP_LIVE_MCP_CONFIG_ROOT;
+  if (!root || !isAbsolute(root)) {
+    throw new Error("MCP probe requires an absolute AGY_ACP_LIVE_MCP_CONFIG_ROOT");
+  }
+  const resolved = await realpath(root);
+  const metadata = await stat(resolved);
+  if (!metadata.isDirectory() || (metadata.mode & 0o077) !== 0 ||
+      (process.getuid && metadata.uid !== process.getuid())) {
+    throw new Error("MCP probe requires a private configuration directory owned by the operator");
+  }
+  return resolved;
 }

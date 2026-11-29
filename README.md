@@ -108,6 +108,15 @@ agy-acp-shared-hub --live-text-probe --hub-port=PORT
 
 The probe accepts existing child workspaces of the supplied test root.
 
+An experimental HTTP MCP acceptance run uses `--live-mcp-probe` in place of
+`--live-text-probe`. Set `AGY_ACP_LIVE_MCP_CONFIG_ROOT` to a separate private
+directory owned by the operator. The probe uses a dedicated test hub, scratch
+workspaces without MCP configuration, and operator-owned loopback HTTP MCP
+fixtures. The client supplies HTTP fixtures via `session/new.mcpServers`.
+This mode advertises HTTP only and stays behind explicit opt-in pending
+independent acceptance. For general HTTP MCP use, the verified comparison path
+is `agy acp --process-per-session`.
+
 ### Verify (Node 22)
 
 ```bash
