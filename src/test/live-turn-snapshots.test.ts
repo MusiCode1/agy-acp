@@ -159,6 +159,74 @@ function signal() {
   return { received, resolve };
 }
 
+it("uses an idle trajectory snapshot to recover when reconnect has no idle stream delta", async () => {
+  const sent = signal();
+  const calls: string[] = [];
+  let emit: HubUpdateHandler;
+  let disconnect: () => void;
+  let subscriptions = 0;
+  let status = "CASCADE_RUN_STATUS_RUNNING";
+  let cascadeId = "conversation-a";
+  const hub: HubBackend = {
+    mode: "live",
+    connect: async () => {},
+    reconnect: async () => {},
+    close: async () => {},
+    forceDisconnect: async () => disconnect(),
+    onUpdate: (handler) => { emit = handler; return () => {}; },
+    onDisconnect: (handler) => { disconnect = handler; return () => {}; },
+    startCascade: async () => ({ conversationId: "conversation-a", proposedCascadeId: "proposed" }),
+    createProject: async () => ({}),
+    readProject: async () => ({}),
+    updateProject: async () => ({}),
+    deleteProject: async () => ({}),
+    subscribeUpdates: async (input) => ({ ...input, streamId: String(++subscriptions) }),
+    cancelStream: async () => {},
+    resolveSyntheticPermission: async () => {},
+    cancelCascadeTurn: async () => {},
+    getCascadeTrajectory: async () => ({ status, trajectory: { cascadeId, steps: [planner("old")] } }),
+    sendUserMessage: async ({ conversationId, text }) => {
+      calls.push(text);
+      sent.resolve();
+      if (text === "interrupted") return;
+      for (const fullyIdle of [false, true]) {
+        emit(conversationId, {
+          conversationId,
+          trajectoryId: "trajectory",
+          status: fullyIdle ? "CASCADE_RUN_STATUS_IDLE" : "CASCADE_RUN_STATUS_RUNNING",
+          fullyIdle,
+        }, { streamId: String(subscriptions) });
+      }
+    },
+  };
+  const { app, teardown } = createSharedHubAgentApp(hub, { liveWorkspaceGuard: async (cwd) => cwd });
+  try {
+    await client({ name: "live-reconnect-snapshot" }).connectWith(app, async (ctx) => {
+      await ctx.request(methods.agent.initialize, { protocolVersion: 1 });
+      const { sessionId } = await ctx.request(methods.agent.session.new, { cwd: "/synthetic", mcpServers: [] });
+      const prompt = (text: string) => ctx.request(methods.agent.session.prompt, {
+        sessionId, prompt: [{ type: "text", text }],
+      });
+      const interrupted = assert.rejects(prompt("interrupted"), { data: { reason: "hub_disconnected",
+        detail: "hub websocket closed while turn state unknown" } });
+      await sent.received;
+      await hub.forceDisconnect();
+      await interrupted;
+      const blocked = { data: { reason: "hub_turn_state_unknown" } };
+      await assert.rejects(prompt("still busy"), blocked);
+      status = "CASCADE_RUN_STATUS_IDLE";
+      cascadeId = "conversation-b";
+      await assert.rejects(prompt("wrong snapshot"), blocked);
+      cascadeId = "conversation-a";
+      assert.equal((await prompt("fresh turn")).stopReason, "end_turn");
+      assert.deepEqual(calls, ["interrupted", "fresh turn"]);
+      assert.equal(subscriptions, 2);
+    });
+  } finally {
+    await teardown();
+  }
+});
+
 for (const order of ["ack-first", "idle-first", "timeout"] as const) {
   it(`live ACP cancellation completion: ${order}`, { timeout: 8000 }, async () => {
     const promptSent = signal();

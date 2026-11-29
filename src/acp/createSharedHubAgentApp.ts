@@ -213,16 +213,19 @@ export function createSharedHubAgentApp(
     }
   };
 
-  const retryMcpCleanup = () => mcpCleanup.retryDetachedRoots(hub, async (record) => {
-    if (!record.conversationId) return true;
-    if (!hub.getCascadeTrajectory) return false;
-    const snapshot = await hub.getCascadeTrajectory(record.conversationId) as {
+  async function readIdleTrajectory(conversationId: string) {
+    const snapshot = await hub.getCascadeTrajectory?.(conversationId) as {
       status?: unknown;
-      trajectory?: { cascadeId?: unknown };
-    };
-    return snapshot.status === "CASCADE_RUN_STATUS_IDLE" &&
-      snapshot.trajectory?.cascadeId === record.conversationId;
-  });
+      trajectory?: { cascadeId?: unknown; steps?: unknown };
+    } | undefined;
+    if (snapshot?.status !== "CASCADE_RUN_STATUS_IDLE" ||
+        snapshot.trajectory?.cascadeId !== conversationId) return undefined;
+    return snapshot.trajectory;
+  }
+
+  const retryMcpCleanup = () => mcpCleanup.retryDetachedRoots(hub, async (record) =>
+    !record.conversationId || (await readIdleTrajectory(record.conversationId)) !== undefined
+  );
 
   const reconnectOnce = async (): Promise<void> => {
     if (disposed) throw RequestError.internalError({ reason: "hub_closed" });
@@ -483,6 +486,18 @@ export function createSharedHubAgentApp(
       if (reconnecting) await reconnecting;
       else if (!hubReady || !hubConnected(hub)) await reconnectOnce();
 
+      expireLiveCancelIdle(session);
+      if (session.waitingForLiveIdle && !session.turnStateUnknown &&
+          session.liveCancelIdleDeadline === undefined && session.streamId) {
+        const streamId = session.streamId;
+        const idle = await readIdleTrajectory(session.conversationId).catch(() => undefined);
+        if (idle && Array.isArray(idle.steps) && session.streamId === streamId && hubConnected(hub) &&
+            session.waitingForLiveIdle && !session.turnInProgress && !session.turnStateUnknown &&
+            session.liveCancelIdleDeadline === undefined) {
+          session.liveStepCount = Math.max(session.liveStepCount ?? 0, idle.steps.length);
+          session.waitingForLiveIdle = false;
+        }
+      }
       if (!registry.getByAcp(session.acpSessionId)) {
         throw RequestError.sessionNotFound(session.acpSessionId);
       }
