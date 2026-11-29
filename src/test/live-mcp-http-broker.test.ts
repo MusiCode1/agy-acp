@@ -482,8 +482,16 @@ describe("LiveMcpHttpBroker", () => {
     const call = upstream.calls.find((c) => JSON.parse(c.body).method === "tools/list");
     assert.ok(call);
     assert.equal(call!.headers["x-probe-identity"], "A");
+    assert.equal(call!.headers.accept, "application/json, text/event-stream");
     assert.equal(call!.headers["x-forged"], undefined);
     assert.equal(call!.headers["mcp-session-id"], undefined);
+    const before = upstream.calls.length;
+    const browser = await postMcp(route.localUrl, "tools/list", {}, 3, {
+      ...hubSessionHeaders(hub),
+      origin: "https://example.invalid",
+    });
+    assert.equal(browser.status, 403);
+    assert.equal(upstream.calls.length, before);
   });
 
   it("rejects forged hub mcp-session-id and maps stateful upstream ids", async () => {

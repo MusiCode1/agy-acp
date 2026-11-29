@@ -20,9 +20,9 @@ export const MCP_BROKER_NOTIFICATION_METHODS = new Set(["notifications/initializ
 const FORWARDABLE_CLIENT_HEADERS = new Set(["mcp-protocol-version"]);
 const FORBIDDEN_PARAM_KEYS = new Set([
   "url",
-  "serverUrl",
+  "serverurl",
   "endpoint",
-  "baseUrl",
+  "baseurl",
   "headers",
   "authorization",
   "target",
@@ -387,6 +387,10 @@ export class LiveMcpHttpBroker {
   async #handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
     let hubResponseStarted = false;
     try {
+      if (req.headers.origin !== undefined) {
+        this.#writeJson(res, 403, { error: "origin_not_allowed" });
+        return;
+      }
       if (req.method !== "POST") {
         this.#writeJson(res, 405, { error: "method_not_allowed" });
         return;
@@ -465,8 +469,9 @@ export class LiveMcpHttpBroker {
             });
 
       const headers: Record<string, string> = {
-        "content-type": "application/json",
         ...state.route.binding.upstreamHeaders,
+        "content-type": "application/json",
+        accept: "application/json, text/event-stream",
       };
       if (state.upstreamMcpSessionId) {
         headers["mcp-session-id"] = state.upstreamMcpSessionId;
