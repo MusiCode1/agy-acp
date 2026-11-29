@@ -1,14 +1,16 @@
 import type {
+  CreateProjectHubRequest,
+  DeleteProjectHubRequest,
   HubBackend,
   HubDisconnectHandler,
+  HubLocalProject,
   HubStreamSubscription,
   HubUpdateHandler,
   SyntheticPermissionRequest,
-} from "./types.js";
-import type {
   SendCascadeMessageRequest,
   StartCascadeHubRequest,
   StartCascadeHubResult,
+  UpdateProjectHubRequest,
 } from "./types.js";
 import { SharedHubWebSocketClient } from "./SharedHubWebSocketClient.js";
 
@@ -87,5 +89,21 @@ export class WebSocketHubBackend implements HubBackend {
 
   async cancelCascadeTurn(conversationId: string): Promise<void> {
     return this.#client.cancelCascadeTurn(conversationId);
+  }
+
+  async createProject(req: CreateProjectHubRequest): Promise<{ project?: HubLocalProject }> {
+    return this.#client.createProject(req);
+  }
+
+  async readProject(id: string): Promise<{ project?: HubLocalProject }> {
+    return this.#client.readProject(id);
+  }
+
+  async updateProject(req: UpdateProjectHubRequest): Promise<{ project?: HubLocalProject }> {
+    return this.#client.updateProject(req);
+  }
+
+  async deleteProject(req: DeleteProjectHubRequest): Promise<unknown> {
+    return this.#client.deleteProject(req);
   }
 }

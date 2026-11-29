@@ -20,14 +20,18 @@ import {
   parseHubWireMessage,
 } from "./wire.js";
 import type {
+  CreateProjectHubRequest,
+  DeleteProjectHubRequest,
   HubDisconnectHandler,
   HubStreamSubscription,
   HubStateUpdate,
+  HubLocalProject,
   SyntheticPermissionRequest,
   HubUpdateHandler,
   SendCascadeMessageRequest,
   StartCascadeHubRequest,
   StartCascadeHubResult,
+  UpdateProjectHubRequest,
 } from "./types.js";
 
 const DEFAULT_UNARY_TIMEOUT_MS = 30_000;
@@ -190,21 +194,64 @@ export class SharedHubWebSocketClient {
         ? buildLiveStartCascadePayload({
             proposedCascadeId,
             workspaceUris: req.workspaceUris,
+            projectEnvConfig: req.projectEnvConfig,
             requestedModel: req.requestedModel ?? resolveLiveModelFromEnv(),
           })
-        : {
-            source: "CORTEX_TRAJECTORY_SOURCE_CASCADE_CLIENT",
-            cascadeId: proposedCascadeId,
-            requestedModel: req.requestedModel ?? "MODEL_PLACEHOLDER_M132",
-            workspaceUris: req.workspaceUris,
-            __harness: req.mcpTag ? { mcpTag: req.mcpTag } : undefined,
-          };
+        : (() => {
+            if (req.projectEnvConfig && (req.workspaceUris?.length ?? 0) > 0) {
+              throw new Error("StartCascade rejects workspaceUris together with projectEnvConfig");
+            }
+            const synthetic: Record<string, unknown> = {
+              source: "CORTEX_TRAJECTORY_SOURCE_CASCADE_CLIENT",
+              cascadeId: proposedCascadeId,
+              requestedModel: req.requestedModel ?? "MODEL_PLACEHOLDER_M132",
+              __harness: req.mcpTag ? { mcpTag: req.mcpTag } : undefined,
+            };
+            if (req.projectEnvConfig) {
+              synthetic.projectEnvConfig = req.projectEnvConfig;
+              synthetic.__harness = {
+                ...(synthetic.__harness as object | undefined),
+                projectId: req.projectEnvConfig.projectId,
+              };
+            } else {
+              synthetic.workspaceUris = req.workspaceUris;
+            }
+            return synthetic;
+          })();
     const result = await this.#unaryRpc(this.#procedure("StartCascade"), streamId, payload);
     const body = result as { cascadeId?: string };
     if (typeof body.cascadeId !== "string" || body.cascadeId.trim() === "") {
       throw new Error("StartCascade response missing non-empty cascadeId");
     }
-    return { conversationId: body.cascadeId };
+    return { conversationId: body.cascadeId, proposedCascadeId };
+  }
+
+  async createProject(req: CreateProjectHubRequest): Promise<{ project?: HubLocalProject }> {
+    const streamId = crypto.randomUUID();
+    const result = await this.#unaryRpc(this.#procedure("CreateProject"), streamId, req);
+    return (result ?? {}) as { project?: HubLocalProject };
+  }
+
+  async readProject(id: string): Promise<{ project?: HubLocalProject }> {
+    const streamId = crypto.randomUUID();
+    const result = await this.#unaryRpc(this.#procedure("ReadProject"), streamId, { id });
+    return (result ?? {}) as { project?: HubLocalProject };
+  }
+
+  async updateProject(req: UpdateProjectHubRequest): Promise<{ project?: HubLocalProject }> {
+    const streamId = crypto.randomUUID();
+    const result = await this.#unaryRpc(this.#procedure("UpdateProject"), streamId, req);
+    return (result ?? {}) as { project?: HubLocalProject };
+  }
+
+  async deleteProject(req: DeleteProjectHubRequest): Promise<unknown> {
+    const streamId = crypto.randomUUID();
+    return this.#unaryRpc(this.#procedure("DeleteProject"), streamId, req);
+  }
+
+  async getCascadeTrajectory(cascadeId: string): Promise<unknown> {
+    const streamId = crypto.randomUUID();
+    return this.#unaryRpc(this.#procedure("GetCascadeTrajectory"), streamId, { cascadeId });
   }
 
   async sendUserMessage(req: SendCascadeMessageRequest & { text: string }): Promise<void> {
