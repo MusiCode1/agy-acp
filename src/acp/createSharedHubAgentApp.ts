@@ -422,7 +422,11 @@ export function createSharedHubAgentApp(
         ? await LiveMcpWorkspaceSession.prepare({
             sessionId: acpSessionId, cwd, servers: ctx.params.mcpServers,
             configParentDir: liveMcp.configParentDir, broker: liveMcp.broker, hub, cleanup: mcpCleanup,
-          }).catch(() => { throw RequestError.invalidParams({ reason: "mcp_probe_registration_failed" }); })
+          }).catch(() => {
+            // Reconnect can finish before the failed registration queues its rollback.
+            if (!disposed && hubReady && hubConnected(hub)) void retryMcpCleanup();
+            throw RequestError.invalidParams({ reason: "mcp_probe_registration_failed" });
+          })
         : undefined;
       const started = await (workspace
         ? workspace.project.startCascade(hub)
