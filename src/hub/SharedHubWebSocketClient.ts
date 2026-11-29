@@ -3,6 +3,7 @@ import WebSocket from "ws";
 import type { CascadeStateUpdate, RawStreamFrame } from "../protocol/messages.js";
 import {
   HUB_SERVICE,
+  SYNTHETIC_HUB_HEADER,
   SYNTHETIC_HUB_PROTOCOL,
   type HubWireCancel,
   type HubWireData,
@@ -21,7 +22,6 @@ import type {
   StartCascadeHubResult,
 } from "./types.js";
 
-const EARLY_BUFFER_MAX = 8;
 const DEFAULT_UNARY_TIMEOUT_MS = 30_000;
 
 type PendingUnary = {
@@ -35,12 +35,6 @@ type PendingUnary = {
 type ActiveStream = {
   conversationId: string;
   subscriberId: string;
-};
-
-type PendingSubscribe = {
-  conversationId: string;
-  subscriberId: string;
-  early: CascadeStateUpdate[];
 };
 
 /**
@@ -57,7 +51,6 @@ export class SharedHubWebSocketClient {
   #pendingUnary = new Map<string, PendingUnary>();
   #activeStreams = new Map<string, ActiveStream>();
   #conversationToStream = new Map<string, string>();
-  #pendingSubscribe = new Map<string, PendingSubscribe>();
 
   constructor(options: {
     url: string;
@@ -100,6 +93,12 @@ export class SharedHubWebSocketClient {
     await new Promise<void>((resolve, reject) => {
       const ws = new WebSocket(this.#url, SYNTHETIC_HUB_PROTOCOL, { handshakeTimeout: 5_000 });
       const epoch = ++this.#epoch;
+      ws.once("upgrade", (response) => {
+        if (response.headers[SYNTHETIC_HUB_HEADER] !== "1") {
+          reject(new Error("WebSocket peer did not identify as an agy-acp fixture"));
+          ws.terminate();
+        }
+      });
       ws.once("open", () => {
         this.#ws = ws;
         ws.on("message", (data) => {
@@ -147,7 +146,6 @@ export class SharedHubWebSocketClient {
     this.#pendingUnary.clear();
     this.#activeStreams.clear();
     this.#conversationToStream.clear();
-    this.#pendingSubscribe.clear();
   }
 
   async startCascade(req: StartCascadeHubRequest): Promise<StartCascadeHubResult> {
@@ -186,12 +184,6 @@ export class SharedHubWebSocketClient {
     }
 
     const streamId = crypto.randomUUID();
-    this.#pendingSubscribe.set(streamId, {
-      conversationId: req.conversationId,
-      subscriberId: req.subscriberId,
-      early: [],
-    });
-
     const start: HubWireStart = {
       type: "start",
       streamId,
@@ -207,26 +199,15 @@ export class SharedHubWebSocketClient {
       },
     };
 
+    // Install routing before any data can arrive on this connection.
+    this.#activeStreams.set(streamId, req);
+    this.#conversationToStream.set(req.conversationId, streamId);
     try {
       this.#send(start);
-    } catch (err) {
-      this.#pendingSubscribe.delete(streamId);
-      throw err;
-    }
-
-    this.#activeStreams.set(streamId, {
-      conversationId: req.conversationId,
-      subscriberId: req.subscriberId,
-    });
-    this.#conversationToStream.set(req.conversationId, streamId);
-
-    const pending = this.#pendingSubscribe.get(streamId);
-    this.#pendingSubscribe.delete(streamId);
-    if (pending?.early.length) {
-      for (const u of pending.early) {
-        if (u.conversationId !== req.conversationId) continue;
-        this.#emitUpdate(req.conversationId, u, streamId);
-      }
+    } catch (error) {
+      this.#activeStreams.delete(streamId);
+      this.#conversationToStream.delete(req.conversationId);
+      throw error;
     }
 
     return { streamId, conversationId: req.conversationId, subscriberId: req.subscriberId };
@@ -234,7 +215,7 @@ export class SharedHubWebSocketClient {
 
   async cancelStream(streamId: string): Promise<void> {
     const sub = this.#activeStreams.get(streamId);
-    if (!sub && !this.#pendingSubscribe.has(streamId)) return;
+    if (!sub) return;
     try {
       const cancel: HubWireCancel = { type: "cancel", streamId };
       this.#send(cancel);
@@ -242,7 +223,6 @@ export class SharedHubWebSocketClient {
       /* still tear down local state */
     }
     this.#activeStreams.delete(streamId);
-    this.#pendingSubscribe.delete(streamId);
     if (sub && this.#conversationToStream.get(sub.conversationId) === streamId) {
       this.#conversationToStream.delete(sub.conversationId);
     }
@@ -349,16 +329,6 @@ export class SharedHubWebSocketClient {
       return;
     }
 
-    const sub = this.#pendingSubscribe.get(msg.streamId);
-    if (sub) {
-      const update = this.#extractUpdate(msg.payload);
-      if (!update) return;
-      if (update.conversationId !== sub.conversationId) return;
-      if (sub.early.length >= EARLY_BUFFER_MAX) return;
-      sub.early.push(update);
-      return;
-    }
-
     // Unknown streamId — drop (no conversationId-only routing).
   }
 
@@ -382,7 +352,6 @@ export class SharedHubWebSocketClient {
         this.#conversationToStream.delete(stream.conversationId);
       }
     }
-    this.#pendingSubscribe.delete(msg.streamId);
   }
 
   #extractUpdate(payload: unknown): CascadeStateUpdate | null {

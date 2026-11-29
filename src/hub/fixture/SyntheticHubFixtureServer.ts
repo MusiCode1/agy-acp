@@ -5,6 +5,7 @@ import { WebSocket, WebSocketServer } from "ws";
 import type { HubStateUpdate, SyntheticPermissionRequest } from "../types.js";
 import {
   HUB_SERVICE,
+  SYNTHETIC_HUB_HEADER,
   SYNTHETIC_HUB_PROTOCOL,
   type HubWireCancel,
   type HubWireData,
@@ -17,8 +18,8 @@ type ConversationState = {
   conversationId: string;
   mcpTag?: string;
   cwd?: string;
-  activeStreamId?: string;
-  turn: { id?: string; permission?: SyntheticPermissionRequest } | undefined;
+  subscription?: { streamId: string; socket: WebSocket };
+  turn: { id?: string; permission?: SyntheticPermissionRequest; remaining?: number } | undefined;
 };
 
 /**
@@ -31,14 +32,18 @@ export class SyntheticHubFixtureServer {
   #wss: WebSocketServer | null = null;
   #sockets = new Set<WebSocket>();
   #conversations = new Map<string, ConversationState>();
-  #earlyUpdates = new Map<string, HubStateUpdate[]>();
+  #sendEarlyUpdates = false;
   #startCascadeMode: StartCascadeFixtureMode = "normal";
   #sendDelayMs = 0;
-  #permissionForNextTurn = false;
+  #permissionsForNextTurn = 0;
   #failSendFor = new Set<string>();
 
-  requestPermissionForNextTurn(): void {
-    this.#permissionForNextTurn = true;
+  enableEarlyUpdates(): void {
+    this.#sendEarlyUpdates = true;
+  }
+
+  requestPermissionForNextTurn(count = 1): void {
+    this.#permissionsForNextTurn = count;
   }
 
   setSendDelayMs(ms: number): void {
@@ -62,13 +67,27 @@ export class SyntheticHubFixtureServer {
         protocols.has(SYNTHETIC_HUB_PROTOCOL) ? SYNTHETIC_HUB_PROTOCOL : false,
     });
 
+    this.#wss.on("headers", (headers) => headers.push(`${SYNTHETIC_HUB_HEADER}: 1`));
     this.#wss.on("connection", (ws) => {
       this.#sockets.add(ws);
-      ws.on("close", () => this.#sockets.delete(ws));
+      ws.on("close", () => {
+        this.#sockets.delete(ws);
+        for (const conv of this.#conversations.values()) {
+          if (conv.subscription?.socket === ws) conv.subscription = undefined;
+        }
+      });
       ws.on("message", (data) => {
         const msg = parseHubWireMessage(data.toString());
-        if (!msg || msg.type !== "start") return;
-        this.#onStart(ws, msg);
+        if (msg?.type === "start") this.#onStart(ws, msg);
+        if (msg?.type === "cancel") {
+          for (const conv of this.#conversations.values()) {
+            if (conv.subscription?.socket === ws && conv.subscription.streamId === msg.streamId) {
+              conv.subscription = undefined;
+              this.#replyEnd(ws, msg.streamId, 200);
+              break;
+            }
+          }
+        }
       });
     });
 
@@ -140,12 +159,34 @@ export class SyntheticHubFixtureServer {
       this.#replyEnd(ws, msg.streamId, 404);
       return;
     }
-    conv.turn = undefined;
     this.#replyEnd(ws, msg.streamId, 200);
-    if (conv.activeStreamId) {
-      this.#pushUpdate(ws, conv.activeStreamId, conv.conversationId,
+    const turn = conv.turn;
+    const streamId = conv.subscription?.streamId;
+    if (body.allowed && turn?.remaining && streamId) {
+      turn.remaining--;
+      this.#requestPermission(ws, conv, body.turnId, streamId);
+      return;
+    }
+    conv.turn = undefined;
+    if (streamId) {
+      this.#pushUpdate(ws, streamId, conv.conversationId,
         "CASCADE_RUN_STATUS_IDLE", true, body.allowed ? "allowed" : "denied", body.turnId);
     }
+  }
+
+  #requestPermission(
+    ws: WebSocket,
+    conversation: ConversationState,
+    turnId: string,
+    streamId: string
+  ): void {
+    const permission = { turnId, requestId: crypto.randomUUID() };
+    if (!conversation.turn) return;
+    conversation.turn.permission = permission;
+    const update = this.#makeUpdate(conversation.conversationId, "CASCADE_RUN_STATUS_RUNNING", false);
+    update.syntheticTurnId = turnId;
+    update.syntheticPermission = permission;
+    this.#replyData(ws, streamId, { update });
   }
 
   #handleStartCascade(ws: WebSocket, msg: HubWireStart): void {
@@ -154,13 +195,17 @@ export class SyntheticHubFixtureServer {
       workspaceUris?: string[];
       __harness?: { mcpTag?: string };
     };
-    const conversationId = body.cascadeId ?? crypto.randomUUID();
+    const conversationId = crypto.randomUUID();
     this.#conversations.set(conversationId, {
       conversationId,
       mcpTag: body.__harness?.mcpTag,
       cwd: body.workspaceUris?.[0],
       turn: undefined,
     });
+    if (this.#sendEarlyUpdates) {
+      this.#pushUpdate(ws, crypto.randomUUID(), conversationId,
+        "CASCADE_RUN_STATUS_RUNNING", false, "unregistered stream");
+    }
     if (this.#startCascadeMode === "empty") {
       this.#replyData(ws, msg.streamId, { cascadeId: "" });
     } else if (this.#startCascadeMode === "omit") {
@@ -182,17 +227,14 @@ export class SyntheticHubFixtureServer {
       this.#replyEnd(ws, msg.streamId, conv ? 500 : 404);
       return;
     }
-    const turn = { id: body.syntheticTurnId, permission: undefined as SyntheticPermissionRequest | undefined };
+    const turn: NonNullable<ConversationState["turn"]> = { id: body.syntheticTurnId };
     conv.turn = turn;
-    const streamId = conv.activeStreamId;
-    if (this.#permissionForNextTurn && streamId && turn.id) {
-      this.#permissionForNextTurn = false;
-      turn.permission = { turnId: turn.id, requestId: crypto.randomUUID() };
-      const update = this.#makeUpdate(conv.conversationId, "CASCADE_RUN_STATUS_RUNNING", false);
-      update.syntheticTurnId = turn.id;
-      update.syntheticPermission = turn.permission;
+    const streamId = conv.subscription?.streamId;
+    if (this.#permissionsForNextTurn > 0 && streamId && turn.id) {
+      turn.remaining = this.#permissionsForNextTurn - 1;
+      this.#permissionsForNextTurn = 0;
       this.#replyEnd(ws, msg.streamId, 200);
-      this.#replyData(ws, streamId, { update });
+      this.#requestPermission(ws, conv, turn.id, streamId);
       return;
     }
 
@@ -216,17 +258,14 @@ export class SyntheticHubFixtureServer {
       this.#replyEnd(ws, msg.streamId, 404);
       return;
     }
-    if (conv.activeStreamId && conv.activeStreamId !== msg.streamId) {
-      this.#replyEnd(ws, conv.activeStreamId, 200);
+    if (conv.subscription) {
+      this.#replyEnd(conv.subscription.socket, conv.subscription.streamId, 200);
     }
-    conv.activeStreamId = msg.streamId;
-    ws.on("message", (data) => {
-      const inbound = parseHubWireMessage(data.toString());
-      if (inbound?.type === "cancel" && inbound.streamId === msg.streamId) {
-        conv.activeStreamId = undefined;
-        this.#replyEnd(ws, msg.streamId, 200);
-      }
-    });
+    conv.subscription = { socket: ws, streamId: msg.streamId };
+    if (this.#sendEarlyUpdates) {
+      this.#pushUpdate(ws, msg.streamId, body.conversationId,
+        "CASCADE_RUN_STATUS_RUNNING", false, "registered stream");
+    }
   }
 
   #handleCancelCascade(ws: WebSocket, msg: HubWireStart): void {
@@ -300,26 +339,5 @@ export class SyntheticHubFixtureServer {
 
   #delay(ms: number): Promise<void> {
     return new Promise((r) => setTimeout(r, ms));
-  }
-
-  /** Test hook: push before client subscribed (early update). */
-  injectEarlyUpdate(
-    ws: WebSocket,
-    conversationId: string,
-    update: HubStateUpdate
-  ): void {
-    const conv = this.#conversations.get(conversationId);
-    const streamId = conv?.activeStreamId;
-    if (!streamId) {
-      this.#queueEarlyUpdate(conversationId, update);
-      return;
-    }
-    this.#replyData(ws, streamId, { update });
-  }
-
-  #queueEarlyUpdate(conversationId: string, update: HubStateUpdate): void {
-    const list = this.#earlyUpdates.get(conversationId) ?? [];
-    list.push(update);
-    this.#earlyUpdates.set(conversationId, list);
   }
 }

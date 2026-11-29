@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it, before, after } from "node:test";
 import crypto from "node:crypto";
+import { WebSocketServer } from "ws";
 import { assertHubModeAllowed, parseSharedHubArgv } from "../acp/config.js";
 import { SharedHubWebSocketClient } from "../hub/SharedHubWebSocketClient.js";
 import { SyntheticHubFixtureServer } from "../hub/fixture/SyntheticHubFixtureServer.js";
@@ -42,6 +43,53 @@ describe("hub client hardening", () => {
       }),
       /requires a loopback WebSocket fixture/
     );
+  });
+
+  it("rejects a peer that only echoes the WebSocket subprotocol", async () => {
+    const ws = new WebSocketServer({ host: "127.0.0.1", port: 0 });
+    await new Promise<void>((resolve) => ws.once("listening", resolve));
+    try {
+      const address = ws.address();
+      assert.ok(address && typeof address !== "string");
+      const peer = new SharedHubWebSocketClient({
+        url: `ws://127.0.0.1:${address.port}/connect-websocket`,
+        mode: "synthetic",
+      });
+      await assert.rejects(() => peer.connect(), /did not identify as an agy-acp fixture/);
+    } finally {
+      await new Promise<void>((resolve) => ws.close(() => resolve()));
+    }
+  });
+
+  it("drops a frame before registration and routes the first registered frame", async () => {
+    const early = new SyntheticHubFixtureServer();
+    early.enableEarlyUpdates();
+    const info = await early.listen();
+    const peer = new SharedHubWebSocketClient({ url: info.url, mode: "synthetic" });
+    const seen: string[] = [];
+    let firstData!: () => void;
+    const received = new Promise<void>((resolve) => { firstData = resolve; });
+    peer.onUpdate((_id, update) => {
+      const text = update.mainTrajectoryUpdate?.stepsUpdate?.steps?.[0]?.plannerResponse?.modifiedResponse;
+      if (text) seen.push(text);
+      firstData();
+    });
+    try {
+      await peer.connect();
+      const conversation = await peer.startCascade({ workspaceUris: ["/tmp/early"] });
+      await peer.subscribeUpdates({ ...conversation, subscriberId: crypto.randomUUID() });
+      const timeout = AbortSignal.timeout(1000);
+      await Promise.race([
+        received,
+        new Promise<never>((_, reject) => {
+          timeout.addEventListener("abort", () => reject(new Error("missing registered update")), { once: true });
+        }),
+      ]);
+      assert.deepEqual(seen, ["synthetic:default:registered stream"]);
+    } finally {
+      await peer.close();
+      await early.close();
+    }
   });
 
   it("requires non-empty cascadeId from StartCascade response", async () => {

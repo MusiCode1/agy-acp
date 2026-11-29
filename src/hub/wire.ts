@@ -1,4 +1,5 @@
 export const SYNTHETIC_HUB_PROTOCOL = "agy-acp-fixture-v1";
+export const SYNTHETIC_HUB_HEADER = "x-agy-acp-fixture";
 
 /** Measured hub WebSocket framing (plan agent-runtime-shared-processes §תצפית). */
 

@@ -22,11 +22,13 @@ describe("ACP synthetic permission", () => {
   it("routes session/request_permission to client and continues turn", async () => {
     const hub = new WebSocketHubBackend({ url: hubUrl, mode: "synthetic" });
     const { app, teardown } = createSharedHubAgentApp(hub);
-    let seenSession = "";
+    const sessions: string[] = [];
+    const permissionIds: string[] = [];
 
     const clientApp = client({ name: "perm-client" });
     clientApp.onRequest(methods.client.session.requestPermission, (ctx) => {
-      seenSession = ctx.params.sessionId;
+      sessions.push(ctx.params.sessionId);
+      permissionIds.push(ctx.params.toolCall.toolCallId);
       return {
         outcome: { outcome: "selected", optionId: "allow-once" },
       };
@@ -39,14 +41,15 @@ describe("ACP synthetic permission", () => {
         mcpServers: [],
       });
 
-      fixture.requestPermissionForNextTurn();
+      fixture.requestPermissionForNextTurn(2);
       const res = await ctx.request(methods.agent.session.prompt, {
         sessionId: sess.sessionId,
         prompt: [{ type: "text", text: "synthetic tool request" }],
       });
 
       assert.equal(res.stopReason, "end_turn");
-      assert.equal(seenSession, sess.sessionId);
+      assert.deepEqual(sessions, [sess.sessionId, sess.sessionId]);
+      assert.equal(new Set(permissionIds).size, 2);
     });
 
     await teardown();

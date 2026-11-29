@@ -4,7 +4,7 @@ import type { PromptResponse } from "@agentclientprotocol/sdk";
 
 export interface ActivePrompt {
   id: string;
-  permissionRequestId?: string;
+  permissionRequestIds: Set<string>;
   abort: AbortController;
   settled: boolean;
   resolve: (response: PromptResponse) => void;

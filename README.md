@@ -91,20 +91,10 @@ connection to a local synthetic hub. The fixture negotiates the
 `agy-acp-fixture-v1` WebSocket subprotocol. The command is disabled for live
 `agy --hub` pending an independent check of session isolation and permissions.
 
-```bash
-npm run build
-node dist/cli/stdio-acp-server.js \
-  --synthetic-hub \
-  --hub-ws-url=ws://127.0.0.1:<fixture-port>/connect-websocket
-```
-
-Requirements:
-
-- `--synthetic-hub` (or `AGY_ACP_SYNTHETIC_HUB=1`) — without this flag the server **does not** connect to any hub.
-- `--hub-ws-url=...` or `--hub-port=<port>` on loopback — implicit synthetic mode from `--hub-port` alone is **not** supported.
-- Live shared hub remains blocked even with `--experimental-shared-hub` until independent verification.
-
-Bin name: `agy-acp-shared-hub` (same entry as above).
+The test suite starts the loopback fixture and launches the built stdio command
+with `--synthetic-hub` and the fixture URL. Running
+`agy-acp-shared-hub` directly requires a running fixture.
+The command rejects live mode before connecting.
 
 ### Verify (Node 22)
 

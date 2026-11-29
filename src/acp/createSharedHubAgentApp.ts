@@ -12,6 +12,7 @@ import { SharedHubSessionRegistry, type SharedHubSessionRecord } from "./SharedH
 import { dispatchHubUpdate } from "./hubUpdateToAcp.js";
 
 const VERIFIED_PROTOCOL = 1;
+const PERMISSION_TIMEOUT_MS = 30_000;
 
 function buildInitializeResponse() {
   return {
@@ -65,8 +66,12 @@ export function createSharedHubAgentApp(hub: HubBackend) {
     request: SyntheticPermissionRequest
   ): Promise<void> {
     const turn = session.activePrompt;
-    if (!turn || turn.settled || turn.id !== request.turnId || turn.permissionRequestId) return;
-    turn.permissionRequestId = request.requestId;
+    if (
+      !turn || turn.settled || turn.id !== request.turnId ||
+      typeof request.requestId !== "string" || !request.requestId ||
+      turn.permissionRequestIds.has(request.requestId)
+    ) return;
+    turn.permissionRequestIds.add(request.requestId);
     const result = await ctx.request(methods.client.session.requestPermission, {
       sessionId: session.acpSessionId,
       toolCall: {
@@ -79,7 +84,10 @@ export function createSharedHubAgentApp(hub: HubBackend) {
         { optionId: "allow-once", kind: "allow_once", name: "Allow once" },
         { optionId: "reject-once", kind: "reject_once", name: "Reject" },
       ],
-    }, { cancellationSignal: turn.abort.signal, stopWaitingOnCancel: true });
+    }, {
+      cancellationSignal: AbortSignal.any([turn.abort.signal, AbortSignal.timeout(PERMISSION_TIMEOUT_MS)]),
+      stopWaitingOnCancel: true,
+    });
     if (session.activePrompt !== turn || turn.settled) return;
     const allowed = result.outcome.outcome === "selected" && result.outcome.optionId === "allow-once";
     await hub.resolveSyntheticPermission(session.conversationId, request, allowed);
@@ -142,21 +150,34 @@ export function createSharedHubAgentApp(hub: HubBackend) {
     void reconnectOnce().catch(() => { hubReady = false; });
   });
 
-  const teardown = async () => {
+  let teardownPromise: Promise<void> | undefined;
+  const teardown = () => {
+    if (teardownPromise) return teardownPromise;
     disposed = true;
     unsubHub();
     unsubDisc();
-    await hub.close();
+    teardownPromise = (async () => {
+      const sessions = registry.allOpen();
+      const cancels = sessions
+        .filter((session) => session.turnInProgress)
+        .map((session) => hub.cancelCascadeTurn(session.conversationId));
+      failActivePrompts(RequestError.requestCancelled(undefined, "ACP connection closed"));
+      await Promise.allSettled(cancels);
+      await Promise.allSettled(sessions.flatMap((session) => {
+        registry.close(session.acpSessionId);
+        return session.streamId ? [hub.cancelStream(session.streamId)] : [];
+      }));
+      await hub.close();
+    })();
+    return teardownPromise;
   };
 
   let app = agent({ name: "agy-acp-shared-hub" })
     .onConnect((conn) => {
       connectionCtx = conn.client;
       conn.signal.addEventListener("abort", () => {
-        failActivePrompts(
-          RequestError.requestCancelled(undefined, "ACP connection closed")
-        );
-      });
+        void teardown().catch(() => {});
+      }, { once: true });
     })
     .onRequest(methods.agent.initialize, async () => {
       if (!hubReady) {
@@ -218,6 +239,9 @@ export function createSharedHubAgentApp(hub: HubBackend) {
 
       const blocks = ctx.params.prompt ?? [];
       const unsupported = blocks.filter((b) => b.type !== "text").map((b) => b.type);
+      if (blocks.length === 0) {
+        throw RequestError.invalidParams({ reason: "empty_prompt" });
+      }
       if (unsupported.length > 0) {
         throw RequestError.invalidParams({
           reason: "unsupported_prompt_content",
@@ -234,7 +258,7 @@ export function createSharedHubAgentApp(hub: HubBackend) {
 
       const text = blocks.map((block) => (block as { text: string }).text).join("\n");
       if (reconnecting) await reconnecting;
-      else if (!hubConnected(hub)) await reconnectOnce();
+      else if (!hubReady || !hubConnected(hub)) await reconnectOnce();
 
       if (!registry.getByAcp(session.acpSessionId)) {
         throw RequestError.sessionNotFound(session.acpSessionId);
@@ -252,6 +276,7 @@ export function createSharedHubAgentApp(hub: HubBackend) {
         return await new Promise<PromptResponse>((resolve, reject) => {
           session.activePrompt = {
             id: turnId,
+            permissionRequestIds: new Set(),
             abort: new AbortController(),
             settled: false,
             resolve,
