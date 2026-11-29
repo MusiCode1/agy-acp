@@ -9,6 +9,7 @@ export interface ActivePrompt {
   abort: AbortController;
   settled: boolean;
   liveActivitySeen?: boolean;
+  liveStartStep?: number;
   resolve: (response: PromptResponse) => void;
   reject: (err: Error) => void;
 }
@@ -25,6 +26,8 @@ export interface SharedHubSessionRecord {
   acpCtx?: AgentContext;
   turnInProgress?: boolean;
   turnStateUnknown?: boolean;
+  waitingForLiveIdle?: boolean;
+  liveStepCount?: number;
 }
 
 export class SharedHubSessionRegistry {

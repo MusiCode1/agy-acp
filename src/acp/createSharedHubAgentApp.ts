@@ -174,6 +174,11 @@ export function createSharedHubAgentApp(
   });
 
   const unsubDisc = hub.onDisconnect(() => {
+    if (hub.mode === "live") {
+      for (const session of registry.allOpen()) {
+        if (session.turnInProgress) session.waitingForLiveIdle = true;
+      }
+    }
     failActivePrompts(
       RequestError.internalError({
         reason: "hub_disconnected",
@@ -314,7 +319,7 @@ export function createSharedHubAgentApp(
         throw RequestError.internalError({ reason: "subscription_missing" });
       }
 
-      if (session.turnStateUnknown) {
+      if (session.turnStateUnknown || session.waitingForLiveIdle) {
         throw RequestError.internalError({ reason: "hub_turn_state_unknown" });
       }
       session.acpCtx = ctx.client;
@@ -323,6 +328,7 @@ export function createSharedHubAgentApp(
         return await new Promise<PromptResponse>((resolve, reject) => {
           session.activePrompt = {
             id: turnId,
+            liveStartStep: hub.mode === "live" ? session.liveStepCount ?? 0 : undefined,
             permissionRequestIds: new Set(),
             abort: new AbortController(),
             settled: false,

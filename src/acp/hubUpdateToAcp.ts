@@ -1,10 +1,38 @@
-import type { CascadeStateUpdate } from "../protocol/messages.js";
+import type { CascadeStateUpdate, CortexStep } from "../protocol/messages.js";
 import type { AgentContext } from "@agentclientprotocol/sdk";
 import { methods, RequestError } from "@agentclientprotocol/sdk";
 import type { SharedHubSessionRecord } from "./SharedHubSessionRegistry.js";
 import { extractAssistantTextDeltas } from "../hub/hubTextMapping.js";
 
 const deltaState = new WeakMap<SharedHubSessionRecord, Map<string, string>>();
+
+function liveTurnFrame(
+  update: CascadeStateUpdate,
+  session: SharedHubSessionRecord
+): CascadeStateUpdate {
+  const page = update.mainTrajectoryUpdate?.stepsUpdate;
+  if (!page || !Array.isArray(page.steps)) return update;
+
+  const indexFor = (offset: number) =>
+    page.indices?.[offset] ?? Math.max(0, (page.totalLength ?? page.steps.length) - page.steps.length) + offset;
+  const indexed = page.steps.map((step, offset) => ({ step, index: indexFor(offset) }));
+  const count = indexed.reduce((max, { index }) => Math.max(max, index + 1), page.totalLength || 0);
+  session.liveStepCount = Math.max(session.liveStepCount ?? 0, count);
+
+  const first = session.activePrompt?.liveStartStep;
+  const steps = indexed.flatMap(({ step, index }): CortexStep[] => {
+    if (first === undefined || index < first) return [];
+    if (!step.plannerResponse || step.plannerResponse.messageId) return [step];
+    return [{ ...step, plannerResponse: { ...step.plannerResponse, messageId: `hub-step:${index}` } }];
+  });
+  return {
+    ...update,
+    mainTrajectoryUpdate: {
+      ...update.mainTrajectoryUpdate,
+      stepsUpdate: { ...page, steps },
+    },
+  };
+}
 
 export async function dispatchHubUpdate(
   ctx: AgentContext,
@@ -23,10 +51,17 @@ export async function dispatchHubUpdate(
   }
 
   const turn = session.activePrompt;
-  const chunks = extractAssistantTextDeltas(update, deltas);
+  const scopedUpdate = mode === "live" ? liveTurnFrame(update, session) : update;
+  if (mode === "live" && !turn) {
+    if (update.fullyIdle === true && update.status === "CASCADE_RUN_STATUS_IDLE") {
+      session.waitingForLiveIdle = false;
+    }
+    return;
+  }
+  const chunks = extractAssistantTextDeltas(scopedUpdate, deltas);
   if (mode === "live") {
     if (!turn || turn.cancellation || turn.settled) return;
-    const steps = update.mainTrajectoryUpdate?.stepsUpdate?.steps ?? [];
+    const steps = scopedUpdate.mainTrajectoryUpdate?.stepsUpdate?.steps ?? [];
     if (steps.some((step) => step.type === "CORTEX_STEP_TYPE_ERROR_MESSAGE")) {
       turn.settled = true;
       turn.abort.abort();
@@ -52,7 +87,7 @@ export async function dispatchHubUpdate(
 
   if (
     update.fullyIdle && turn && session.activePrompt === turn && !turn.settled &&
-    !turn.cancellation && (mode === "synthetic" || turn.liveActivitySeen)
+    !turn.cancellation && (mode === "synthetic" || (turn.liveActivitySeen && chunks.length === 0))
   ) {
     turn.settled = true;
     turn.abort.abort();

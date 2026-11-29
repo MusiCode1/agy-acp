@@ -14,8 +14,9 @@ export function extractAssistantTextDeltas(
     if (step.type !== "CORTEX_STEP_TYPE_PLANNER_RESPONSE") return step;
     const response = step.plannerResponse as
       (NonNullable<CortexStep["plannerResponse"]> & { response?: string }) | undefined;
-    if (!response || response.modifiedResponse !== undefined || typeof response.response !== "string") return step;
-    return { ...step, plannerResponse: { ...response, modifiedResponse: response.response } };
+    const safeStep = step.metadata ? step : { ...step, metadata: { createdAt: "" } };
+    if (!response || response.modifiedResponse !== undefined || typeof response.response !== "string") return safeStep;
+    return { ...safeStep, plannerResponse: { ...response, modifiedResponse: response.response } };
   };
   const frame = stepsUpdate
     ? { ...update, mainTrajectoryUpdate: { ...update.mainTrajectoryUpdate,
