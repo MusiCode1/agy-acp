@@ -67,6 +67,23 @@ describe("live hub wire contract (synthetic, no secrets)", () => {
     assert.equal(send.cascadeId, "conv-1");
   });
 
+  it("requests a per-turn MCP approval without changing the text payload", () => {
+    const base = { conversationId: "test-conversation", text: "synthetic prompt" };
+    const planner = (payload: Record<string, unknown>) =>
+      (payload.cascadeConfig as { plannerConfig: unknown }).plannerConfig;
+    assert.deepEqual(planner(buildLiveSendUserMessagePayload(base)), {
+      planModel: DEFAULT_LIVE_MODEL,
+    });
+    assert.deepEqual(planner(buildLiveSendUserMessagePayload({ ...base, requestMcpApproval: true })), {
+      planModel: DEFAULT_LIVE_MODEL,
+      conversational: { agenticMode: true, plannerMode: "CONVERSATIONAL_PLANNER_MODE_DEFAULT" },
+      toolConfig: {
+        mcp: { enableLazyLoad: false, nonBlockingTurnLoad: false },
+        permissionConfig: { effectiveGrants: { ask: ["mcp(*)"] } },
+      },
+    });
+  });
+
   it("fail-closes config and client without operator CSRF", () => {
     delete process.env.ANTIGRAVITY_SERVER_CSRF_TOKEN;
     assert.throws(() => requireLiveCsrfToken(), /fail closed/);

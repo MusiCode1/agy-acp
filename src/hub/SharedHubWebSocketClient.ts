@@ -26,6 +26,7 @@ import type {
   HubStreamSubscription,
   HubStateUpdate,
   HubLocalProject,
+  LiveMcpPermissionResponse,
   SyntheticPermissionRequest,
   HubUpdateHandler,
   SendCascadeMessageRequest,
@@ -254,6 +255,18 @@ export class SharedHubWebSocketClient {
     return this.#unaryRpc(this.#procedure("GetCascadeTrajectory"), streamId, { cascadeId });
   }
 
+  async resolveLiveMcpPermission(response: LiveMcpPermissionResponse): Promise<void> {
+    if (this.mode !== "live") throw new Error("live MCP permission requires a live hub");
+    await this.#unaryRpc(this.#procedure("HandleCascadeUserInteraction"), crypto.randomUUID(), {
+      cascadeId: response.conversationId,
+      interaction: {
+        trajectoryId: response.trajectoryId,
+        stepIndex: response.stepIndex,
+        permission: { allow: response.allow, scope: "PERMISSION_SCOPE_ONCE" },
+      },
+    });
+  }
+
   async sendUserMessage(req: SendCascadeMessageRequest & { text: string }): Promise<void> {
     const streamId = crypto.randomUUID();
     const payload =
@@ -261,6 +274,7 @@ export class SharedHubWebSocketClient {
         ? buildLiveSendUserMessagePayload({
             conversationId: req.conversationId,
             text: req.text,
+            requestMcpApproval: req.requestMcpApproval,
           })
         : {
             cascadeId: req.conversationId,

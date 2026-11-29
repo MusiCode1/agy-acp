@@ -4,6 +4,7 @@ import type {
   HubBackend,
   HubDisconnectHandler,
   HubLocalProject,
+  LiveMcpPermissionResponse,
   HubStreamSubscription,
   HubUpdateHandler,
   SyntheticPermissionRequest,
@@ -62,6 +63,14 @@ export class WebSocketHubBackend implements HubBackend {
 
   async startCascade(req: StartCascadeHubRequest): Promise<StartCascadeHubResult> {
     return this.#client.startCascade(req);
+  }
+
+  async getCascadeTrajectory(conversationId: string): Promise<unknown> {
+    return this.#client.getCascadeTrajectory(conversationId);
+  }
+
+  async resolveLiveMcpPermission(response: LiveMcpPermissionResponse): Promise<void> {
+    await this.#client.resolveLiveMcpPermission(response);
   }
 
   async sendUserMessage(req: SendCascadeMessageRequest): Promise<void> {

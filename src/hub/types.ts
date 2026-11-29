@@ -55,12 +55,20 @@ export interface SendCascadeMessageRequest {
   conversationId: string;
   text: string;
   turnId?: string;
+  requestMcpApproval?: boolean;
 }
 
 export interface HubStreamSubscription {
   streamId: string;
   conversationId: string;
   subscriberId: string;
+}
+
+export interface LiveMcpPermissionResponse {
+  conversationId: string;
+  trajectoryId: string;
+  stepIndex: number;
+  allow: boolean;
 }
 
 export interface SyntheticPermissionRequest {
@@ -102,6 +110,8 @@ export interface HubBackend extends HubProjectRpcClient {
     subscriberId: string;
   }): Promise<HubStreamSubscription>;
   cancelStream(streamId: string): Promise<void>;
+  getCascadeTrajectory?(conversationId: string): Promise<unknown>;
+  resolveLiveMcpPermission?(response: LiveMcpPermissionResponse): Promise<void>;
   resolveSyntheticPermission(
     conversationId: string,
     request: SyntheticPermissionRequest,

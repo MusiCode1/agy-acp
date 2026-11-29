@@ -94,13 +94,26 @@ export function buildLiveSendUserMessagePayload(options: {
   conversationId: string;
   text: string;
   model?: string;
+  requestMcpApproval?: boolean;
 }): Record<string, unknown> {
   const planModel = options.model ?? resolveLiveModelFromEnv();
   return {
     cascadeId: options.conversationId,
     items: [{ text: options.text }],
     cascadeConfig: {
-      plannerConfig: { planModel },
+      plannerConfig: {
+        planModel,
+        ...(options.requestMcpApproval && {
+          conversational: {
+            agenticMode: true,
+            plannerMode: "CONVERSATIONAL_PLANNER_MODE_DEFAULT",
+          },
+          toolConfig: {
+            mcp: { enableLazyLoad: false, nonBlockingTurnLoad: false },
+            permissionConfig: { effectiveGrants: { ask: ["mcp(*)"] } },
+          },
+        }),
+      },
     },
   };
 }
