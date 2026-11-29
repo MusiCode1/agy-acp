@@ -1,6 +1,7 @@
 import crypto from "node:crypto";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
+import { parseUniqueJson } from "../protocol/parseUniqueJson.js";
 
 export const MCP_BROKER_ALLOWED_METHODS = new Set([
   "initialize",
@@ -141,7 +142,7 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
 function recordToolCatalog(state: RouteState, id: string | number, text: string): void {
   let value: unknown;
   try {
-    value = JSON.parse(text);
+    value = parseUniqueJson(text);
   } catch {
     return;
   }
@@ -712,7 +713,7 @@ export class LiveMcpHttpBroker {
 function parseJsonRpc(body: string): ParsedInbound {
   let value: unknown;
   try {
-    value = JSON.parse(body);
+    value = parseUniqueJson(body);
   } catch {
     throw new LiveMcpBrokerError("invalid_jsonrpc", "invalid JSON body", 400);
   }

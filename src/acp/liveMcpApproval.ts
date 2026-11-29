@@ -2,6 +2,7 @@ import { methods, type AgentContext } from "@agentclientprotocol/sdk";
 import { isDeepStrictEqual } from "node:util";
 import { z } from "zod";
 import type { CascadeStateUpdate } from "../protocol/messages.js";
+import { parseUniqueJson } from "../protocol/parseUniqueJson.js";
 
 const jsonObject = z.record(z.string(), z.json());
 type JsonObject = z.infer<typeof jsonObject>;
@@ -14,24 +15,10 @@ const genericEnvelope = argumentsEnvelope.extend({ Arguments: z.string() });
 
 function parseUniqueJsonObject(text: string): JsonObject | undefined {
   try {
-    const raw: unknown = JSON.parse(text);
+    const raw = parseUniqueJson(text);
     const parsed = jsonObject.safeParse(raw);
     if (!parsed.success || !isDeepStrictEqual(raw, parsed.data)) return undefined;
 
-    // Parsing first guarantees that a string followed by a colon is an object key.
-    // Track keys at each object level, including objects inside arrays.
-    const objects: Set<string>[] = [];
-    for (const token of text.matchAll(/"(?:[^"\\]|\\.)*"\s*:?|[{}]/gs)) {
-      const value = token[0];
-      if (value === "{") objects.push(new Set());
-      else if (value === "}") objects.pop();
-      else if (value.endsWith(":")) {
-        const key: string = JSON.parse(value.slice(0, -1));
-        const keys = objects.at(-1)!;
-        if (keys.has(key)) return undefined;
-        keys.add(key);
-      }
-    }
     return parsed.data;
   } catch {
     return undefined;

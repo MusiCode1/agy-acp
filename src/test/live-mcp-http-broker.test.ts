@@ -263,6 +263,14 @@ describe("LiveMcpHttpBroker", () => {
       toolName: "probe_read",
       arguments: { tag: "SAFE_A" },
     });
+    const ambiguous = await fetch(route.localUrl, {
+      method: "POST",
+      headers: { "content-type": "application/json", ...hubSessionHeaders(hub) },
+      body: '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"probe_read","arguments":{"tag":"OTHER","tag":"SAFE_A"}}}',
+    });
+    assert.equal(ambiguous.status, 400);
+    assert.equal(upstream.calls.filter((call) => JSON.parse(call.body).method === "tools/call").length, 0);
+    assert.equal(broker.pendingApprovalCount(route.localPath), 1);
     const first = await postMcp(
       route.localUrl,
       "tools/call",
