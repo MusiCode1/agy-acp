@@ -395,7 +395,8 @@ export class SharedHubWebSocketClient {
       clearTimeout(pending.timer);
       this.#pendingUnary.delete(msg.streamId);
       if (msg.type === "error" || msg.error || msg.payload?.error || msg.code ||
-          (msg.status !== undefined && msg.status >= 400)) {
+          (msg.status !== undefined && msg.status >= 400) ||
+          (msg.statusCode !== undefined && msg.statusCode >= 400)) {
         pending.reject(new Error(`${pending.procedure} rejected by hub`));
       } else {
         pending.resolve(pending.lastPayload ?? {});

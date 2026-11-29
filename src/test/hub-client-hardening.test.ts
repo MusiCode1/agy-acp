@@ -6,6 +6,7 @@ import { assertHubModeAllowed, parseSharedHubArgv } from "../acp/config.js";
 import { SharedHubWebSocketClient } from "../hub/SharedHubWebSocketClient.js";
 import { SyntheticHubFixtureServer } from "../hub/fixture/SyntheticHubFixtureServer.js";
 import { WebSocketHubBackend } from "../hub/WebSocketHubBackend.js";
+import { HUB_SERVICE } from "../hub/wire.js";
 import type { CascadeStateUpdate } from "../protocol/messages.js";
 
 describe("hub client hardening", () => {
@@ -177,6 +178,28 @@ describe("hub client hardening", () => {
     assert.equal(seenB.length, 0);
     unsub();
     await hub.close();
+  });
+
+  it("rejects terminal hub failures without exposing provider error details", async () => {
+    const peer = new SharedHubWebSocketClient({ url: hubUrl, mode: "synthetic" });
+    await peer.connect();
+    try {
+      const failures = [
+        { statusCode: 500 },
+        { statusCode: 404, error: { code: "not_found", message: "synthetic provider detail" } },
+        { error: { code: "unknown", message: "synthetic provider detail" } },
+        { status: 404 },
+      ];
+      for (const terminal of failures) {
+        const conversationId = crypto.randomUUID();
+        fixture.rejectCancellationFor(conversationId, terminal);
+        await assert.rejects(peer.cancelCascadeTurn(conversationId), {
+          message: `${HUB_SERVICE}/CancelCascadeInvocation rejected by hub`,
+        });
+      }
+    } finally {
+      await peer.close();
+    }
   });
 
   it("rejects pending unary on client close", async () => {

@@ -37,6 +37,7 @@ export class SyntheticHubFixtureServer {
   #sendDelayMs = 0;
   #permissionsForNextTurn = 0;
   #failSendFor = new Set<string>();
+  #rejectedCancellations = new Map<string, Pick<HubWireEnd, "status" | "statusCode" | "error">>();
 
   enableEarlyUpdates(): void {
     this.#sendEarlyUpdates = true;
@@ -52,6 +53,13 @@ export class SyntheticHubFixtureServer {
 
   failSendUserMessageFor(conversationId: string): void {
     this.#failSendFor.add(conversationId);
+  }
+
+  rejectCancellationFor(
+    conversationId: string,
+    terminal: Pick<HubWireEnd, "status" | "statusCode" | "error">
+  ): void {
+    this.#rejectedCancellations.set(conversationId, terminal);
   }
 
   setStartCascadeResponseMode(mode: StartCascadeFixtureMode): void {
@@ -278,6 +286,12 @@ export class SyntheticHubFixtureServer {
 
   #handleCancelCascade(ws: WebSocket, msg: HubWireStart): void {
     const body = msg.payload as { cascadeId: string };
+    const rejection = this.#rejectedCancellations.get(body.cascadeId);
+    if (rejection) {
+      const end: HubWireEnd = { type: "end", streamId: msg.streamId, ...rejection };
+      ws.send(JSON.stringify(end));
+      return;
+    }
     const conv = this.#conversations.get(body.cascadeId);
     if (conv) conv.turn = undefined;
     this.#replyData(ws, msg.streamId, {});

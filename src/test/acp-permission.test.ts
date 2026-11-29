@@ -54,6 +54,61 @@ describe("ACP synthetic permission", () => {
 
     await teardown();
   });
+  it("reports a failed hub cancellation instead of returning cancelled", { timeout: 5000 }, async () => {
+    const hub = new WebSocketHubBackend({ url: hubUrl, mode: "synthetic" });
+    const { app, registry, teardown } = createSharedHubAgentApp(hub);
+    const clientApp = client({ name: "rejected-cancel" });
+    let signalPermissionRequested!: () => void;
+    const permissionRequested = new Promise<void>((resolve) => { signalPermissionRequested = resolve; });
+    clientApp.onRequest(methods.client.session.requestPermission, (ctx) =>
+      new Promise((resolve) => {
+        ctx.signal.addEventListener("abort", () => {
+          resolve({ outcome: { outcome: "cancelled" } });
+        }, { once: true });
+        signalPermissionRequested();
+      })
+    );
+
+    try {
+      await clientApp.connectWith(app, async (ctx) => {
+        await ctx.request(methods.agent.initialize, { protocolVersion: 1 });
+        const session = await ctx.request(methods.agent.session.new, {
+          cwd: "/tmp/cancel-rejected",
+          mcpServers: [],
+        });
+        const record = registry.getByAcp(session.sessionId);
+        assert.ok(record);
+        fixture.rejectCancellationFor(record.conversationId, { statusCode: 500 });
+        fixture.requestPermissionForNextTurn();
+
+        const running = ctx.request(methods.agent.session.prompt, {
+          sessionId: session.sessionId,
+          prompt: [{ type: "text", text: "pending permission" }],
+        });
+        const rejected = assert.rejects(running, (error: unknown) => {
+          assert.ok(error instanceof RequestError);
+          assert.equal(error.code, -32603);
+          assert.deepEqual(error.data, { reason: "hub_cancel_failed", turnState: "unknown" });
+          return true;
+        });
+
+        await permissionRequested;
+        await ctx.notify(methods.agent.session.cancel, { sessionId: session.sessionId });
+        await rejected;
+        await assert.rejects(ctx.request(methods.agent.session.prompt, {
+          sessionId: session.sessionId,
+          prompt: [{ type: "text", text: "new turn while state is unknown" }],
+        }), (error: unknown) => {
+          assert.ok(error instanceof RequestError);
+          assert.deepEqual(error.data, { reason: "hub_turn_state_unknown" });
+          return true;
+        });
+      });
+    } finally {
+      await teardown();
+    }
+  });
+
   it("cancels the hub turn when the ACP permission request expires", async () => {
     const hub = new WebSocketHubBackend({ url: hubUrl, mode: "synthetic" });
     const { app, teardown } = createSharedHubAgentApp(hub, { permissionTimeoutMs: 50 });

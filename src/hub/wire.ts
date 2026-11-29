@@ -26,6 +26,7 @@ export type HubWireEnd = {
   type: "end" | "error";
   streamId: string;
   status?: number;
+  statusCode?: number;
   code?: string;
   error?: unknown;
   payload?: { error?: unknown };
