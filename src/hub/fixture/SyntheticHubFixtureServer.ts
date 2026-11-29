@@ -124,7 +124,15 @@ export class SyntheticHubFixtureServer {
   }
 
   #onStart(ws: WebSocket, msg: HubWireStart): void {
-    const procedure = msg.procedure;
+    const procedure = msg.procedure.replace(
+      /^\/exa\.language_server_pb\.LanguageServerService\//,
+      `${HUB_SERVICE}/`
+    );
+    if (procedure === `${HUB_SERVICE}/GetAuthStatus`) {
+      this.#replyData(ws, msg.streamId, { authResult: { hasValidAuth: true } });
+      this.#replyEnd(ws, msg.streamId, 200);
+      return;
+    }
     if (procedure === `${HUB_SERVICE}/StartCascade`) {
       this.#handleStartCascade(ws, msg);
       return;

@@ -3,7 +3,9 @@ import { Readable, Writable } from "node:stream";
 import { ndJsonStream } from "@agentclientprotocol/sdk";
 import {
   assertHubModeAllowed,
+  createLiveWorkspaceGuard,
   parseSharedHubArgv,
+  resolveLiveHubWsUrl,
   resolveSyntheticHubWsUrl,
 } from "../acp/config.js";
 import { WebSocketHubBackend } from "../hub/WebSocketHubBackend.js";
@@ -13,14 +15,17 @@ async function main(): Promise<void> {
   const config = parseSharedHubArgv(process.argv.slice(2));
   assertHubModeAllowed(config);
 
-  const url = resolveSyntheticHubWsUrl(config);
+  const liveProbe = config.liveTextProbe;
+  const url = liveProbe ? resolveLiveHubWsUrl(config) : resolveSyntheticHubWsUrl(config);
 
   const hub = new WebSocketHubBackend({
     url,
-    mode: "synthetic",
+    mode: liveProbe ? "live" : "synthetic",
+    liveTextProbe: liveProbe,
   });
 
-  const { app, teardown } = createSharedHubAgentApp(hub);
+  const liveWorkspaceGuard = liveProbe ? await createLiveWorkspaceGuard() : undefined;
+  const { app, teardown } = createSharedHubAgentApp(hub, { liveWorkspaceGuard });
 
   const output = Writable.toWeb(process.stdout) as WritableStream<Uint8Array>;
   const input = Readable.toWeb(process.stdin) as ReadableStream<Uint8Array>;

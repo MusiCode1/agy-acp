@@ -22,16 +22,17 @@ describe("hub client hardening", () => {
     await fixture.close();
   });
 
-  it("rejects live mode even with experimental flag", () => {
+  it("rejects general live mode even with experimental flag", () => {
     const cfg = parseSharedHubArgv(["--experimental-shared-hub", "--hub-port=54321"]);
     assert.equal(cfg.hubMode, "live");
+    assert.equal(cfg.liveTextProbe, false);
     assert.throws(
       () => assertHubModeAllowed(cfg),
       /blocked until independent runtime verification/
     );
   });
 
-  it("rejects programmatic live mode and non-loopback destinations", () => {
+  it("rejects programmatic live mode without text-probe flag and non-loopback destinations", () => {
     assert.throws(
       () => new SharedHubWebSocketClient({ url: hubUrl, mode: "live" }),
       /live shared hub is blocked/

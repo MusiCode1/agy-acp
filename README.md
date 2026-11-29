@@ -88,13 +88,25 @@ runtime dependency**. The upstream source of truth for the contract lives in the
 
 The experimental ACP agent serves multiple sessions over one WebSocket
 connection to a local synthetic hub. The fixture negotiates the
-`agy-acp-fixture-v1` WebSocket subprotocol. The command is disabled for live
+`agy-acp-fixture-v1` WebSocket subprotocol. The command is disabled for general live
 `agy --hub` pending an independent check of session isolation and permissions.
 
 The test suite starts the loopback fixture and launches the built stdio command
 with `--synthetic-hub` and the fixture URL. Running
 `agy-acp-shared-hub` directly requires a running fixture.
-The command rejects live mode before connecting.
+The command rejects general live mode before connecting.
+
+Operator-only loopback text probe (no MCP, no synthetic permissions):
+
+```bash
+# Launch the probe with the control value you generated for your own test hub.
+# Supply it in ANTIGRAVITY_SERVER_CSRF_TOKEN through the test launcher.
+export AGY_ACP_LIVE_MODEL=MODEL_PLACEHOLDER_M532
+export AGY_ACP_LIVE_WORKSPACE_ROOT=/absolute/path/to/isolated/test/workspaces
+agy-acp-shared-hub --live-text-probe --hub-port=PORT
+```
+
+The probe accepts existing child workspaces of the supplied test root.
 
 ### Verify (Node 22)
 
@@ -109,7 +121,7 @@ ACP coverage in harness: two sessions on one WS client, spawn stdio acceptance, 
 
 **Library adapter** (`AgySession` / HTTP per-process): MVP capabilities — streaming text, usage, cancel, clean process teardown.
 
-**Shared hub adapter**: harness-only; live MCP/enforcement unverified.
+**Shared hub adapter**: synthetic harness and explicit loopback text probe. Live MCP enforcement is pending verification.
 
 See `AGY_CAPABILITIES` for the library adapter’s capabilities.
 

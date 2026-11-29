@@ -1,4 +1,7 @@
+import { isAbsolute, relative, sep } from "node:path";
+import { realpath, stat } from "node:fs/promises";
 import { hubWebSocketUrl } from "../hub/WebSocketHubBackend.js";
+import { requireLiveCsrfToken } from "../hub/liveWire.js";
 
 export type SharedHubMode = "synthetic" | "live";
 
@@ -7,6 +10,8 @@ export interface SharedHubServerConfig {
   experimentalSharedHub: boolean;
   /** Explicit synthetic opt-in (--synthetic-hub or env). */
   syntheticExplicit: boolean;
+  /** Operator opt-in for loopback live text probe only (not general live sharing). */
+  liveTextProbe: boolean;
   hubPort?: number;
   hubHost?: string;
   hubWsUrl?: string;
@@ -27,6 +32,9 @@ export function parseSharedHubArgv(argv: string[]): SharedHubServerConfig {
   const syntheticExplicit =
     argv.includes("--synthetic-hub") || envFlag("AGY_ACP_SYNTHETIC_HUB");
 
+  const liveTextProbe =
+    argv.includes("--live-text-probe") || envFlag("AGY_ACP_LIVE_TEXT_PROBE");
+
   let hubPort: number | undefined;
   const portArg = argv.find((a) => a.startsWith("--hub-port="));
   if (portArg) {
@@ -42,12 +50,14 @@ export function parseSharedHubArgv(argv: string[]): SharedHubServerConfig {
   const requestedLive =
     experimentalSharedHub && syntheticExplicit === false && hubPort !== undefined;
 
-  const hubMode: SharedHubMode = requestedLive ? "live" : "synthetic";
+  const hubMode: SharedHubMode =
+    liveTextProbe || requestedLive ? "live" : "synthetic";
 
   return {
     hubMode,
     experimentalSharedHub,
     syntheticExplicit,
+    liveTextProbe,
     hubPort,
     hubHost,
     hubWsUrl,
@@ -55,11 +65,17 @@ export function parseSharedHubArgv(argv: string[]): SharedHubServerConfig {
 }
 
 export function assertHubModeAllowed(config: SharedHubServerConfig): void {
-  if (config.hubMode === "live") {
+  if (config.hubMode === "live" && !config.liveTextProbe) {
     throw new Error(
       "live shared hub remains blocked until independent runtime verification; " +
-        "experimental flag does not enable live sharing"
+        "use --live-text-probe with operator-supplied env for loopback text probe only"
     );
+  }
+  if (config.liveTextProbe) {
+    if (config.syntheticExplicit) {
+      throw new Error("live text probe cannot be combined with --synthetic-hub");
+    }
+    requireLiveCsrfToken();
   }
 }
 
@@ -83,4 +99,62 @@ export function resolveSyntheticHubWsUrl(config: SharedHubServerConfig): string 
   throw new Error(
     "synthetic hub requires loopback fixture: --hub-ws-url=ws://127.0.0.1:<port>/connect-websocket or --hub-port="
   );
+}
+
+/** Resolves operator-owned live hub URL (loopback only). */
+export function resolveLiveHubWsUrl(config: SharedHubServerConfig): string {
+  if (!config.liveTextProbe) {
+    throw new Error("resolveLiveHubWsUrl requires live text probe mode");
+  }
+  if (config.hubWsUrl && config.hubWsUrl.length > 0) {
+    return assertLoopbackHubUrl(config.hubWsUrl);
+  }
+  const fromEnv = process.env.AGY_ACP_LIVE_HUB_WS_URL?.trim();
+  if (fromEnv) return assertLoopbackHubUrl(fromEnv);
+  if (config.hubPort !== undefined && !Number.isNaN(config.hubPort)) {
+    return hubWebSocketUrl(config.hubHost ?? "127.0.0.1", config.hubPort);
+  }
+  throw new Error(
+    "live text probe requires loopback hub: --hub-port= or AGY_ACP_LIVE_HUB_WS_URL"
+  );
+}
+
+function assertLoopbackHubUrl(href: string): string {
+  const url = new URL(href);
+  if (
+    url.protocol !== "ws:" ||
+    !["127.0.0.1", "[::1]"].includes(url.hostname) ||
+    url.username ||
+    url.password ||
+    url.search ||
+    url.hash ||
+    url.pathname !== "/connect-websocket"
+  ) {
+    throw new Error("live text probe requires ws://127.0.0.1:<port>/connect-websocket");
+  }
+  return url.href;
+}
+
+/** Authorize only existing child directories in an operator-owned probe root. */
+export async function createLiveWorkspaceGuard(): Promise<(cwd: string) => Promise<string>> {
+  const root = process.env.AGY_ACP_LIVE_WORKSPACE_ROOT;
+  if (!root || !isAbsolute(root)) {
+    throw new Error("live text probe requires an absolute AGY_ACP_LIVE_WORKSPACE_ROOT");
+  }
+  const canonicalRoot = await realpath(root);
+  if (!(await stat(canonicalRoot)).isDirectory()) {
+    throw new Error("live text probe root must be a directory");
+  }
+  return async (cwd) => {
+    if (!isAbsolute(cwd)) throw new Error("workspace path must be absolute");
+    const canonicalCwd = await realpath(cwd);
+    const child = relative(canonicalRoot, canonicalCwd);
+    if (
+      !child || child === ".." || child.startsWith(`..${sep}`) || isAbsolute(child) ||
+      !(await stat(canonicalCwd)).isDirectory()
+    ) {
+      throw new Error("workspace is outside the probe root");
+    }
+    return canonicalCwd;
+  };
 }

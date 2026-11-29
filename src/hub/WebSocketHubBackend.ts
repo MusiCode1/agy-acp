@@ -21,7 +21,11 @@ export class WebSocketHubBackend implements HubBackend {
   readonly mode: "live" | "synthetic";
   readonly #client: SharedHubWebSocketClient;
 
-  constructor(options: { url: string; mode: "live" | "synthetic" }) {
+  constructor(options: {
+    url: string;
+    mode: "live" | "synthetic";
+    liveTextProbe?: boolean;
+  }) {
     this.mode = options.mode;
     this.#client = new SharedHubWebSocketClient(options);
   }

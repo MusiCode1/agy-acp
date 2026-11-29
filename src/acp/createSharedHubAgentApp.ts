@@ -41,7 +41,13 @@ function hubConnected(hub: HubBackend): boolean {
 
 export function createSharedHubAgentApp(
   hub: HubBackend,
-  { permissionTimeoutMs = PERMISSION_TIMEOUT_MS } = {}
+  {
+    permissionTimeoutMs = PERMISSION_TIMEOUT_MS,
+    liveWorkspaceGuard,
+  }: {
+    permissionTimeoutMs?: number;
+    liveWorkspaceGuard?: (cwd: string) => Promise<string>;
+  } = {}
 ) {
   const registry = new SharedHubSessionRegistry();
   let hubReady = false;
@@ -156,9 +162,10 @@ export function createSharedHubAgentApp(
     if (!ctx) return;
     const turn = session.activePrompt;
     if (update.syntheticTurnId && turn?.id !== update.syntheticTurnId) return;
+    if (hub.mode === "live" && update.syntheticPermission) return;
     const operation = update.syntheticPermission
       ? handlePermission(session, ctx, update.syntheticPermission)
-      : dispatchHubUpdate(ctx, session, update);
+      : dispatchHubUpdate(ctx, session, update, hub.mode);
     void operation.catch(() => {
       if (session.activePrompt === turn) {
         settle(session, RequestError.internalError({ reason: "hub_update_failed" }));
@@ -219,6 +226,17 @@ export function createSharedHubAgentApp(
 
   app = app
     .onRequest(methods.agent.session.new, async (ctx) => {
+      let cwd = ctx.params.cwd;
+      if (hub.mode === "live") {
+        if (!liveWorkspaceGuard) {
+          throw RequestError.invalidParams({ reason: "live_workspace_guard_required" });
+        }
+        try {
+          cwd = await liveWorkspaceGuard(cwd);
+        } catch {
+          throw RequestError.invalidParams({ reason: "outside_live_probe_workspace" });
+        }
+      }
       if (!hubReady || !hubConnected(hub)) {
         await reconnectOnce();
       } else if (reconnecting) {
@@ -234,14 +252,14 @@ export function createSharedHubAgentApp(
       const acpSessionId = crypto.randomUUID();
       const mcpTag = mcpTagFromServers(ctx.params.mcpServers ?? []);
       const started = await hub.startCascade({
-        workspaceUris: [ctx.params.cwd],
+        workspaceUris: [cwd],
         mcpTag: mcpTag || `cwd:${ctx.params.cwd}`,
       });
 
       const session = registry.registerNew({
         acpSessionId,
         conversationId: started.conversationId,
-        cwd: ctx.params.cwd,
+        cwd,
         mcpTag,
       });
       session.acpCtx = ctx.client;

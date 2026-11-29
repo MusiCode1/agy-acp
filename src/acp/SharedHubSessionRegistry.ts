@@ -8,6 +8,7 @@ export interface ActivePrompt {
   cancellation?: Promise<void>;
   abort: AbortController;
   settled: boolean;
+  liveActivitySeen?: boolean;
   resolve: (response: PromptResponse) => void;
   reject: (err: Error) => void;
 }

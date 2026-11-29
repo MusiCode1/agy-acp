@@ -1,15 +1,16 @@
 import type { CascadeStateUpdate } from "../protocol/messages.js";
 import type { AgentContext } from "@agentclientprotocol/sdk";
-import { methods } from "@agentclientprotocol/sdk";
+import { methods, RequestError } from "@agentclientprotocol/sdk";
 import type { SharedHubSessionRecord } from "./SharedHubSessionRegistry.js";
-import { frameToEvent } from "../session/frameToEvent.js";
+import { extractAssistantTextDeltas } from "../hub/hubTextMapping.js";
 
 const deltaState = new WeakMap<SharedHubSessionRecord, Map<string, string>>();
 
 export async function dispatchHubUpdate(
   ctx: AgentContext,
   session: SharedHubSessionRecord,
-  update: CascadeStateUpdate
+  update: CascadeStateUpdate,
+  mode: "live" | "synthetic"
 ): Promise<void> {
   if (update.conversationId !== session.conversationId) {
     return;
@@ -21,22 +22,41 @@ export async function dispatchHubUpdate(
     deltaState.set(session, deltas);
   }
 
-  for (const ev of frameToEvent(update, deltas)) {
-    if (ev.type === "message.delta" && ev.role === "assistant" && ev.text) {
-      await ctx.notify(methods.client.session.update, {
-        sessionId: session.acpSessionId,
-        update: {
-          sessionUpdate: "agent_message_chunk",
-          content: { type: "text", text: ev.text },
-        },
-      });
+  const turn = session.activePrompt;
+  const chunks = extractAssistantTextDeltas(update, deltas);
+  if (mode === "live") {
+    if (!turn || turn.cancellation || turn.settled) return;
+    const steps = update.mainTrajectoryUpdate?.stepsUpdate?.steps ?? [];
+    if (steps.some((step) => step.type === "CORTEX_STEP_TYPE_ERROR_MESSAGE")) {
+      turn.settled = true;
+      turn.abort.abort();
+      session.turnInProgress = false;
+      turn.reject(RequestError.internalError({ reason: "hub_provider_error" }));
+      return;
+    }
+    if (update.fullyIdle === false || update.status === "CASCADE_RUN_STATUS_RUNNING" || chunks.length) {
+      turn.liveActivitySeen = true;
     }
   }
 
-  if (update.fullyIdle && session.activePrompt && !session.activePrompt.settled) {
-    session.activePrompt.settled = true;
-    session.activePrompt.abort.abort();
+  for (const text of chunks) {
+    if (mode === "live" && (session.activePrompt !== turn || turn?.settled)) break;
+    await ctx.notify(methods.client.session.update, {
+      sessionId: session.acpSessionId,
+      update: {
+        sessionUpdate: "agent_message_chunk",
+        content: { type: "text", text },
+      },
+    });
+  }
+
+  if (
+    update.fullyIdle && turn && session.activePrompt === turn && !turn.settled &&
+    !turn.cancellation && (mode === "synthetic" || turn.liveActivitySeen)
+  ) {
+    turn.settled = true;
+    turn.abort.abort();
     session.turnInProgress = false;
-    session.activePrompt.resolve({ stopReason: "end_turn" });
+    turn.resolve({ stopReason: "end_turn" });
   }
 }

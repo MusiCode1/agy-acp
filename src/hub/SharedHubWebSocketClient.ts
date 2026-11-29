@@ -2,6 +2,14 @@ import crypto from "node:crypto";
 import WebSocket from "ws";
 import type { CascadeStateUpdate, RawStreamFrame } from "../protocol/messages.js";
 import {
+  buildLiveSendUserMessagePayload,
+  buildLiveStartCascadePayload,
+  buildLiveWireHeaders,
+  liveProcedure,
+  requireLiveCsrfToken,
+  resolveLiveModelFromEnv,
+} from "./liveWire.js";
+import {
   HUB_SERVICE,
   SYNTHETIC_HUB_HEADER,
   SYNTHETIC_HUB_PROTOCOL,
@@ -45,6 +53,7 @@ export class SharedHubWebSocketClient {
   readonly #url: string;
   readonly mode: "live" | "synthetic";
   readonly #unaryTimeoutMs: number;
+  readonly #liveHeaders: Record<string, string[]> | null;
   #ws: WebSocket | null = null;
   #epoch = 0;
   #handlers = new Set<HubUpdateHandler>();
@@ -56,9 +65,10 @@ export class SharedHubWebSocketClient {
   constructor(options: {
     url: string;
     mode: "live" | "synthetic";
+    liveTextProbe?: boolean;
     unaryTimeoutMs?: number;
   }) {
-    if (options.mode !== "synthetic") {
+    if (options.mode === "live" && options.liveTextProbe !== true) {
       throw new Error("live shared hub is blocked until independent runtime verification");
     }
     const url = new URL(options.url);
@@ -68,11 +78,17 @@ export class SharedHubWebSocketClient {
       url.username || url.password || url.search || url.hash ||
       url.pathname !== "/connect-websocket"
     ) {
-      throw new Error("synthetic hub requires a loopback WebSocket fixture");
+      throw new Error(
+        options.mode === "synthetic"
+          ? "synthetic hub requires a loopback WebSocket fixture"
+          : "live text probe requires a loopback hub WebSocket"
+      );
     }
     this.#url = url.href;
     this.mode = options.mode;
     this.#unaryTimeoutMs = options.unaryTimeoutMs ?? DEFAULT_UNARY_TIMEOUT_MS;
+    this.#liveHeaders =
+      options.mode === "live" ? buildLiveWireHeaders(requireLiveCsrfToken()) : null;
   }
 
   onUpdate(handler: HubUpdateHandler): () => void {
@@ -92,14 +108,19 @@ export class SharedHubWebSocketClient {
   async connect(): Promise<void> {
     if (this.#ws?.readyState === WebSocket.OPEN) return;
     await new Promise<void>((resolve, reject) => {
-      const ws = new WebSocket(this.#url, SYNTHETIC_HUB_PROTOCOL, { handshakeTimeout: 5_000 });
+      const ws =
+        this.mode === "synthetic"
+          ? new WebSocket(this.#url, SYNTHETIC_HUB_PROTOCOL, { handshakeTimeout: 5_000 })
+          : new WebSocket(this.#url, { handshakeTimeout: 5_000 });
       const epoch = ++this.#epoch;
-      ws.once("upgrade", (response) => {
-        if (response.headers[SYNTHETIC_HUB_HEADER] !== "1") {
-          reject(new Error("WebSocket peer did not identify as an agy-acp fixture"));
-          ws.terminate();
-        }
-      });
+      if (this.mode === "synthetic") {
+        ws.once("upgrade", (response) => {
+          if (response.headers[SYNTHETIC_HUB_HEADER] !== "1") {
+            reject(new Error("WebSocket peer did not identify as an agy-acp fixture"));
+            ws.terminate();
+          }
+        });
+      }
       ws.once("open", () => {
         this.#ws = ws;
         ws.on("message", (data) => {
@@ -116,6 +137,18 @@ export class SharedHubWebSocketClient {
       });
       ws.once("error", reject);
     });
+    if (this.mode === "live") {
+      try {
+        const status = await this.#unaryRpc(this.#procedure("GetAuthStatus"), crypto.randomUUID(), {}, 5000) as
+          { authResult?: { hasValidAuth?: boolean } };
+        if (status.authResult?.hasValidAuth !== true) {
+          throw new Error("test hub has no valid account authentication");
+        }
+      } catch (error) {
+        await this.close();
+        throw error;
+      }
+    }
   }
 
   async reconnect(): Promise<void> {
@@ -151,14 +184,22 @@ export class SharedHubWebSocketClient {
 
   async startCascade(req: StartCascadeHubRequest): Promise<StartCascadeHubResult> {
     const streamId = crypto.randomUUID();
-    const payload = {
-      source: "CORTEX_TRAJECTORY_SOURCE_CASCADE_CLIENT",
-      cascadeId: req.proposedCascadeId ?? crypto.randomUUID(),
-      requestedModel: req.requestedModel ?? "MODEL_PLACEHOLDER_M132",
-      workspaceUris: req.workspaceUris,
-      __harness: req.mcpTag ? { mcpTag: req.mcpTag } : undefined,
-    };
-    const result = await this.#unaryRpc(`${HUB_SERVICE}/StartCascade`, streamId, payload);
+    const proposedCascadeId = req.proposedCascadeId ?? crypto.randomUUID();
+    const payload =
+      this.mode === "live"
+        ? buildLiveStartCascadePayload({
+            proposedCascadeId,
+            workspaceUris: req.workspaceUris,
+            requestedModel: req.requestedModel ?? resolveLiveModelFromEnv(),
+          })
+        : {
+            source: "CORTEX_TRAJECTORY_SOURCE_CASCADE_CLIENT",
+            cascadeId: proposedCascadeId,
+            requestedModel: req.requestedModel ?? "MODEL_PLACEHOLDER_M132",
+            workspaceUris: req.workspaceUris,
+            __harness: req.mcpTag ? { mcpTag: req.mcpTag } : undefined,
+          };
+    const result = await this.#unaryRpc(this.#procedure("StartCascade"), streamId, payload);
     const body = result as { cascadeId?: string };
     if (typeof body.cascadeId !== "string" || body.cascadeId.trim() === "") {
       throw new Error("StartCascade response missing non-empty cascadeId");
@@ -168,11 +209,18 @@ export class SharedHubWebSocketClient {
 
   async sendUserMessage(req: SendCascadeMessageRequest & { text: string }): Promise<void> {
     const streamId = crypto.randomUUID();
-    await this.#unaryRpc(`${HUB_SERVICE}/SendUserCascadeMessage`, streamId, {
-      cascadeId: req.conversationId,
-      items: [{ text: req.text }],
-      syntheticTurnId: req.turnId,
-    });
+    const payload =
+      this.mode === "live"
+        ? buildLiveSendUserMessagePayload({
+            conversationId: req.conversationId,
+            text: req.text,
+          })
+        : {
+            cascadeId: req.conversationId,
+            items: [{ text: req.text }],
+            syntheticTurnId: req.turnId,
+          };
+    await this.#unaryRpc(this.#procedure("SendUserCascadeMessage"), streamId, payload);
   }
 
   async subscribeUpdates(req: {
@@ -188,9 +236,9 @@ export class SharedHubWebSocketClient {
     const start: HubWireStart = {
       type: "start",
       streamId,
-      procedure: `${HUB_SERVICE}/StreamAgentStateUpdates`,
+      procedure: this.#procedure("StreamAgentStateUpdates"),
       stream: true,
-      headers: { "connect-protocol-version": "1" },
+      headers: this.#streamHeaders(),
       payload: {
         conversationId: req.conversationId,
         subscriberId: req.subscriberId,
@@ -234,7 +282,10 @@ export class SharedHubWebSocketClient {
     request: SyntheticPermissionRequest,
     allowed: boolean
   ): Promise<void> {
-    await this.#unaryRpc(`${HUB_SERVICE}/SyntheticPermissionResult`, crypto.randomUUID(), {
+    if (this.mode === "live") {
+      throw new Error("live hub does not support synthetic permission resolution");
+    }
+    await this.#unaryRpc(this.#procedure("SyntheticPermissionResult"), crypto.randomUUID(), {
       conversationId,
       ...request,
       allowed,
@@ -242,12 +293,9 @@ export class SharedHubWebSocketClient {
   }
 
   async cancelCascadeTurn(conversationId: string): Promise<void> {
-    if (this.mode === "live") {
-      throw new Error("CancelCascadeInvocation over hub WebSocket is unverified for live hub");
-    }
     const streamId = crypto.randomUUID();
     await this.#unaryRpc(
-      `${HUB_SERVICE}/CancelCascadeInvocation`,
+      this.#procedure("CancelCascadeInvocation"),
       streamId,
       { cascadeId: conversationId },
       Math.min(this.#unaryTimeoutMs, TURN_CANCEL_TIMEOUT_MS)
@@ -284,7 +332,7 @@ export class SharedHubWebSocketClient {
           streamId,
           procedure,
           stream: false,
-          headers: { "connect-protocol-version": "1" },
+          headers: this.#streamHeaders(),
           payload,
         };
         this.#send(start);
@@ -317,7 +365,7 @@ export class SharedHubWebSocketClient {
 
     if (msg.type === "data") {
       this.#onData(msg);
-    } else if (msg.type === "end") {
+    } else if (msg.type === "end" || msg.type === "error") {
       this.#onEnd(msg);
     }
   }
@@ -346,8 +394,9 @@ export class SharedHubWebSocketClient {
     if (pending) {
       clearTimeout(pending.timer);
       this.#pendingUnary.delete(msg.streamId);
-      if (msg.status !== undefined && msg.status >= 400) {
-        pending.reject(new Error(`${pending.procedure} failed status=${msg.status}`));
+      if (msg.type === "error" || msg.error || msg.payload?.error || msg.code ||
+          (msg.status !== undefined && msg.status >= 400)) {
+        pending.reject(new Error(`${pending.procedure} rejected by hub`));
       } else {
         pending.resolve(pending.lastPayload ?? {});
       }
@@ -385,5 +434,16 @@ export class SharedHubWebSocketClient {
     for (const h of this.#disconnectHandlers) {
       h();
     }
+  }
+
+  #procedure(method: string): string {
+    return this.mode === "live" ? liveProcedure(method) : `${HUB_SERVICE}/${method}`;
+  }
+
+  #streamHeaders(): HubWireStart["headers"] {
+    if (this.mode === "live" && this.#liveHeaders) {
+      return this.#liveHeaders;
+    }
+    return { "connect-protocol-version": "1" };
   }
 }

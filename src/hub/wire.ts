@@ -5,12 +5,14 @@ export const SYNTHETIC_HUB_HEADER = "x-agy-acp-fixture";
 
 export const HUB_SERVICE = "exa.language_server_pb.LanguageServerService";
 
+export type HubWireHeaders = Record<string, string | string[]>;
+
 export type HubWireStart = {
   type: "start";
   streamId: string;
   procedure: string;
   stream?: boolean;
-  headers?: Record<string, string>;
+  headers?: HubWireHeaders;
   payload: unknown;
 };
 
@@ -21,10 +23,12 @@ export type HubWireData = {
 };
 
 export type HubWireEnd = {
-  type: "end";
+  type: "end" | "error";
   streamId: string;
-  /** Optional terminal metadata (synthetic fixture). */
   status?: number;
+  code?: string;
+  error?: unknown;
+  payload?: { error?: unknown };
 };
 
 export type HubWireCancel = {
@@ -39,7 +43,7 @@ export type HubWireOutbound = HubWireStart | HubWireCancel;
 export function parseHubWireMessage(raw: string): HubWireInbound | HubWireStart | HubWireCancel | null {
   try {
     const msg = JSON.parse(raw) as { type?: string };
-    if (msg.type === "data" || msg.type === "end" || msg.type === "start" || msg.type === "cancel") {
+    if (msg.type === "data" || msg.type === "end" || msg.type === "error" || msg.type === "start" || msg.type === "cancel") {
       return msg as HubWireInbound | HubWireStart | HubWireCancel;
     }
   } catch {
